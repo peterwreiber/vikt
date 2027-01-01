@@ -14,9 +14,15 @@ const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
 const SEC = { "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" };
 
 const addDays = (d, n) => { const x = new Date(d + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+// Dagens datum i Sverige (containern kör UTC)
+const todaySE = (now = new Date()) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Stockholm" }).format(now);
+// Genvägar skickar ibland tal som text, med komma, enhet eller flera värden ("82,4 kg") – ta första talet
+const loose = (v) => { if (typeof v === "number") return v; const m = String(v ?? "").match(/-?\d+(?:[.,]\d+)?/); return m ? Number(m[0].replace(",", ".")) : null; };
+const csvCell = (v) => { const s = v == null ? "" : String(v); return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+const csv = (rows) => "\uFEFF" + rows.map((r) => r.map(csvCell).join(";")).join("\r\n") + "\r\n";
 const num = (v, min, max) => { const n = typeof v === "number" ? v : Number(v); return Number.isFinite(n) && n >= min && n <= max ? n : null; };
 
-export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = null, plateLimit = 30 }) {
+export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = null, plateLimit = 30, now = () => new Date() }) {
   const send = (res, code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...SEC }); res.end(JSON.stringify(obj)); };
   const body = (req, max = 10000) => new Promise((ok, bad) => { let s = ""; req.on("data", (c) => { s += c; if (s.length > max) { bad(new Error("big")); req.destroy(); } });
     req.on("end", () => { try { ok(s ? JSON.parse(s) : {}); } catch (e) { bad(e); } }); });
@@ -28,8 +34,59 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
     const prior = week.filter((w) => w.date < date).map((w) => w.points);
     const y = addDays(date, -1), yEntries = y < ws ? db.entriesFor(email, y, y) : all.filter((e) => e.date === y);
     const yesterday = Object.fromEntries([...MEALS].map((k) => [k, yEntries.filter((e) => e.meal === k).map((e) => e.name)]).filter(([, v]) => v.length));
-    return { date, profile: prof, entries: all.filter((e) => e.date === date), yesterday,
+    return { date, profile: prof, entries: all.filter((e) => e.date === date), yesterday, daily: db.getDaily(email, date),
       summary: { ...daySummary(per(date), prof.daily, prior, prof.weekly), budget: prof.daily, weekly: prof.weekly }, week };
+  }
+
+  function weekSummary(email, date) {
+    const prof = db.getProfile(email), ws = weekStart(date), we = addDays(ws, 6);
+    const entries = db.entriesFor(email, ws, we), dailies = db.dailyRange(email, ws, we), weights = db.weights(email);
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const d = addDays(ws, i), es = entries.filter((e) => e.date === d), dl = dailies.find((x) => x.date === d);
+      return { date: d, points: es.reduce((a, e) => a + e.points, 0), logged: es.length > 0, water: dl?.water ?? 0, steps: dl?.steps ?? null };
+    });
+    const logged = days.filter((d) => d.logged), total = days.reduce((a, d) => a + d.points, 0);
+    const over = days.reduce((a, d) => a + Math.max(0, d.points - prof.daily), 0);
+    const inWeek = weights.filter((w) => w.date >= ws && w.date <= we), before = weights.filter((w) => w.date < ws).pop();
+    const endW = inWeek[inWeek.length - 1] ?? null, startW = before ?? inWeek[0] ?? null;
+    const avg = (xs) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
+    const stepDays = days.filter((d) => d.steps != null);
+    return { weekStart: ws, weekEnd: we, days, budget: prof.daily, weekly: prof.weekly, total, daysLogged: logged.length,
+      daysWithin: logged.filter((d) => d.points <= prof.daily).length, weeklyUsed: Math.min(over, prof.weekly), weeklyOver: Math.max(0, over - prof.weekly),
+      weight: endW ? { end: endW.kg, change: startW && startW !== endW ? Math.round((endW.kg - startW.kg) * 10) / 10 : null } : null,
+      avgSteps: avg(stepDays.map((d) => d.steps)), stepsGoalDays: stepDays.filter((d) => d.steps >= prof.steps_goal).length,
+      avgWater: days.some((d) => d.water) ? Math.round((days.reduce((a, d) => a + d.water, 0) / 7) * 10) / 10 : null, water_goal: prof.water_goal, steps_goal: prof.steps_goal };
+  }
+
+  // Svar till Genvägar: dagens läge + ev. påminnelse
+  function hookToday(email) {
+    const date = todaySE(now()), d = day(email, date), kcal = d.entries.reduce((a, e) => a + (e.kcal || 0), 0);
+    const reminder = !d.entries.length ? "Du har inte loggat någon mat idag – glöm inte att fylla i Vikt." : "";
+    return { date, logged: d.entries.length, used: d.summary.used, left: d.summary.left, budget: d.summary.budget, weeklyLeft: d.summary.weeklyLeft,
+      kcal, water: d.daily.water, steps: d.daily.steps, reminder,
+      text: `${d.summary.used} p idag, ${d.summary.left >= 0 ? d.summary.left + " kvar" : -d.summary.left + " över"} · veckopott ${d.summary.weeklyLeft}` };
+  }
+
+  async function hook(req, res, email, p) {
+    const m = req.method;
+    if (p === "/api/hook/today" && m === "GET") return send(res, 200, hookToday(email));
+    if (p === "/api/hook/health" && m === "POST") {
+      const b = await body(req);
+      const date = b.date && DATE.test(String(b.date).slice(0, 10)) ? String(b.date).slice(0, 10) : todaySE(now());
+      const saved = {};
+      if (b.weight != null && b.weight !== "") {
+        let kg = loose(b.weight);
+        if (kg != null && kg > 400 && kg < 400000) kg = kg / 1000; // gram → kg
+        if (kg == null || kg < 20 || kg > 400) return send(res, 400, { error: "weight" });
+        db.saveWeight(email, date, Math.round(kg * 10) / 10); saved.weight = Math.round(kg * 10) / 10;
+      }
+      if (b.steps != null && b.steps !== "") {
+        const s = loose(b.steps); if (s == null || s < 0 || s > 200000) return send(res, 400, { error: "steps" });
+        db.setDaily(email, date, { steps: Math.round(s), src: "hälsa" }); saved.steps = Math.round(s);
+      }
+      return send(res, 200, { ok: true, saved, ...hookToday(email) });
+    }
+    return send(res, 404, { error: "not_found" });
   }
 
   async function api(req, res, email, p) {
@@ -66,7 +123,11 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
       const daily = num(b.daily, 5, 80), weekly = num(b.weekly, 0, 200);
       if (daily == null || weekly == null) return send(res, 400, { error: "budget" });
       const w = (v) => (v === null || v === "" || v === undefined ? null : num(v, 20, 400));
-      return send(res, 200, db.saveProfile(email, { name: b.name, daily: Math.round(daily), weekly: Math.round(weekly), start_w: w(b.start_w), goal_w: w(b.goal_w) }));
+      const opt = (v, min, max) => (v === null || v === "" || v === undefined ? undefined : num(v, min, max));
+      const water_goal = opt(b.water_goal, 1, 30), steps_goal = opt(b.steps_goal, 500, 100000);
+      if (water_goal === null || steps_goal === null) return send(res, 400, { error: "goals" });
+      return send(res, 200, db.saveProfile(email, { name: b.name, daily: Math.round(daily), weekly: Math.round(weekly), start_w: w(b.start_w), goal_w: w(b.goal_w),
+        water_goal: water_goal && Math.round(water_goal), steps_goal: steps_goal && Math.round(steps_goal) }));
     }
     if (p === "/api/foods" && m === "GET") return send(res, 200, db.searchFoods(new URL(req.url, "http://x").searchParams.get("q") || "", email));
     if (p === "/api/recent" && m === "GET") return send(res, 200, db.recentFoods(email, 12));
@@ -91,6 +152,36 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
       if (!DATE.test(b.date || "") || !MEALS.has(b.meal) || grams == null) return send(res, 400, { error: "invalid" });
       const e = db.addEntry(email, { date: b.date, meal: b.meal, foodId: Number(b.foodId), grams });
       return e ? send(res, 201, e) : send(res, 400, { error: "food" });
+    }
+    if ((mm = p.match(/^\/api\/entries\/(\d+)$/)) && m === "PUT") {
+      const b = await body(req), grams = num(b.grams, 0.01, 5000);
+      if (grams == null || !MEALS.has(b.meal)) return send(res, 400, { error: "invalid" });
+      const e = db.updateEntry(email, Number(mm[1]), { grams, meal: b.meal });
+      return e ? send(res, 200, e) : send(res, 404, { error: "not_found" });
+    }
+    if ((mm = p.match(/^\/api\/food\/(\d+)$/)) && m === "GET") { const f = db.getFood(Number(mm[1]), email); return f ? send(res, 200, f) : send(res, 404, { error: "not_found" }); }
+    if ((mm = p.match(/^\/api\/daily\/([\d-]+)$/)) && m === "PUT") {
+      if (!DATE.test(mm[1])) return send(res, 400, { error: "date" });
+      const b = await body(req), upd = {};
+      if (b.water !== undefined) { const w = num(b.water, 0, 50); if (w == null) return send(res, 400, { error: "water" }); upd.water = Math.round(w); }
+      if (b.steps !== undefined) { const s = b.steps === null || b.steps === "" ? null : num(b.steps, 0, 200000); if (s === null && b.steps !== null && b.steps !== "") return send(res, 400, { error: "steps" }); upd.steps = s == null ? null : Math.round(s); }
+      return send(res, 200, db.setDaily(email, mm[1], upd));
+    }
+    if ((mm = p.match(/^\/api\/summary\/([\d-]+)$/)) && m === "GET") return DATE.test(mm[1]) ? send(res, 200, weekSummary(email, mm[1])) : send(res, 400, { error: "date" });
+    if (p === "/api/health-token" && m === "GET") return send(res, 200, { token: db.hookTokenInfo(email) });
+    if (p === "/api/health-token" && m === "POST") return send(res, 201, { token: db.createHookToken(email) });
+    if (p === "/api/health-token" && m === "DELETE") { db.deleteHookToken(email); return send(res, 200, { ok: true }); }
+    if ((p === "/api/export/dagbok.csv" || p === "/api/export/dagar.csv") && m === "GET") {
+      let rows;
+      if (p.endsWith("dagbok.csv")) rows = [["Datum", "Måltid", "Livsmedel", "Mängd", "Poäng", "kcal"], ...db.allEntries(email).map((e) => [e.date, e.meal, e.food_name, String(e.grams).replace(".", ","), e.points, e.kcal])];
+      else {
+        const es = db.allEntries(email), ws = db.weights(email), ds = db.dailyRange(email, "0000-01-01", "9999-12-31");
+        const dates = [...new Set([...es.map((e) => e.date), ...ws.map((w) => w.date), ...ds.map((d) => d.date)])].sort();
+        rows = [["Datum", "Poäng", "kcal", "Vatten (glas)", "Steg", "Vikt (kg)"], ...dates.map((d) => { const x = es.filter((e) => e.date === d), dl = ds.find((y) => y.date === d), w = ws.find((y) => y.date === d);
+          return [d, x.reduce((a, e) => a + e.points, 0), x.reduce((a, e) => a + (e.kcal || 0), 0) || "", dl?.water || "", dl?.steps ?? "", w ? String(w.kg).replace(".", ",") : ""]; })];
+      }
+      res.writeHead(200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="vikt-${p.split("/").pop()}"`, "Cache-Control": "no-store", ...SEC });
+      return res.end(csv(rows));
     }
     if (p === "/api/entries/copy" && m === "POST") {
       const b = await body(req);
@@ -143,6 +234,12 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
   return http.createServer(async (req, res) => {
     const p = decodeURIComponent(new URL(req.url, "http://x").pathname);
     if (p === "/healthz") return send(res, 200, { ok: true });
+    if (p.startsWith("/api/hook/")) {
+      const t = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+      const hookEmail = db.emailForHookToken(t);
+      if (!hookEmail) return send(res, 401, { error: "unauthorized" });
+      try { return await hook(req, res, hookEmail, p); } catch (e) { console.error(e); return send(res, 400, { error: "bad_request" }); }
+    }
     const email = await auth(req);
     if (!email) return send(res, 401, { error: "unauthorized" });
     try {

@@ -11,6 +11,11 @@ const ICON = {
   camera: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
   repeat: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5.3M20 4v4h-4M20 12a8 8 0 0 1-14 5.3M4 20v-4h4"/></svg>',
   star: '<svg viewBox="0 0 24 24"><path d="m12 4 2.4 5 5.4.6-4 3.7 1.1 5.4L12 16l-4.9 2.7 1.1-5.4-4-3.7 5.4-.6z"/></svg>',
+  drop: '<svg viewBox="0 0 24 24"><path d="M12 3.5s6 6.4 6 10.7a6 6 0 0 1-12 0c0-4.3 6-10.7 6-10.7z"/></svg>',
+  steps: '<svg viewBox="0 0 24 24"><path d="M8 3.5c1.7 0 2.5 2 2.5 4.5S9.6 12 8 12s-2.5-1.5-2.5-4S6.3 3.5 8 3.5zM6 14.5h4v1.8a2 2 0 0 1-4 0zM16 7.5c1.7 0 2.5 2 2.5 4.5S17.6 16 16 16s-2.5-1.5-2.5-4 .8-4.5 2.5-4.5zM14 18.5h4v.3a2 2 0 0 1-4 0z"/></svg>',
+  heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.5 2.5C19.5 15.4 12 20 12 20z"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15V6a1 1 0 0 1 1-1h9"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 19h14"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
 };
 const MEALS = [["frukost", "Frukost", "☀️"], ["lunch", "Lunch", "🥗"], ["middag", "Middag", "🍽️"], ["mellanmal", "Mellanmål", "🍎"]];
@@ -75,8 +80,9 @@ function renderIdag() {
       <div class="stat"><span>Veckopott kvar</span><b style="color:var(--week)">${s.weeklyLeft} av ${s.weekly}</b><div class="bar"><i style="width:${weekUsedPct}%"></i></div></div>
     </div>
   </section>
+  ${dailyCard(d)}
   <section class="card">
-    <div class="meal-h" style="margin-bottom:12px"><h2>Veckan</h2><span class="muted small">${d.week.reduce((a, w) => a + w.points, 0)} p totalt</span></div>
+    <div class="meal-h" style="margin-bottom:12px"><h2>Veckan</h2><button class="linkbtn small" id="sumbtn">${d.week.reduce((a, w) => a + w.points, 0)} p · sammanfattning ›</button></div>
     <div class="week">${d.week.map((w, i) => `<button class="wd ${w.date === S.date ? "sel" : ""} ${w.points > d.profile.daily ? "over" : ""} ${w.date > today() ? "future" : ""}" data-date="${w.date}" ${w.date > today() ? "disabled" : ""} aria-label="${w.date}: ${w.points} poäng">
       <div class="col"><i style="height:${Math.round((w.points / maxW) * 100)}%"></i></div>${wd[i]}</button>`).join("")}</div>
   </section>
@@ -84,7 +90,7 @@ function renderIdag() {
     const es = d.entries.filter((e) => e.meal === k), sum = es.reduce((a, e) => a + e.points, 0);
     return `<section class="card">
       <div class="meal-h"><div class="l"><span class="ico">${ico}</span><h2>${label}</h2></div><span class="pts">${es.length ? sum + " p" : ""}</span></div>
-      ${es.length ? `<ul class="items">${es.map((e) => `<li><div class="nm"><div>${esc(e.name)}</div><small>${e.portion_name ? fmt(e.grams) + " " + esc(e.portion_name) : fmt(e.grams, 0) + " g"}</small></div>
+      ${es.length ? `<ul class="items">${es.map((e) => `<li><button class="nm" data-edit="${e.id}" aria-label="Ändra ${esc(e.name)}"><div>${esc(e.name)}</div><small>${e.portion_name ? fmt(e.grams) + " " + esc(e.portion_name) : fmt(e.grams, 0) + " g"}</small></button>
         <span class="pill ${e.points ? "" : "zero"}">${e.points}</span><button class="del" data-del="${e.id}" aria-label="Ta bort ${esc(e.name)}">${ICON.x}</button></li>`).join("")}</ul>` : ""}
       ${!es.length && d.yesterday?.[k] ? `<button class="again" data-again="${k}"><span class="ai">${ICON.repeat}</span><span class="at"><b>Samma som ${S.date === today() ? "igår" : "dagen innan"}</b>
         <small>${esc(d.yesterday[k].join(", "))}</small></span></button>` : ""}
@@ -98,8 +104,76 @@ function renderIdag() {
   $("#fab").onclick = () => openAdd(S.date === today() ? defaultMeal() : "middag");
   app.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => removeEntry(Number(b.dataset.del))));
   app.querySelectorAll("[data-again]").forEach((b) => (b.onclick = () => copyYesterday(b.dataset.again, b)));
+  app.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => editEntry(Number(b.dataset.edit))));
+  $("#sumbtn").onclick = () => openSummary(S.date);
+  bindDaily();
   app.querySelectorAll("[data-savem]").forEach((b) => (b.onclick = () => openSaveMeal(b.dataset.savem)));
 }
+/* ---- vatten & steg ---- */
+function dailyCard(d) {
+  const p = d.profile, w = d.daily?.water ?? 0, st = d.daily?.steps, wg = p.water_goal || 8, sg = p.steps_goal || 8000;
+  const glasses = Array.from({ length: Math.max(wg, w) }, (_, i) => `<i class="${i < w ? "on" : ""}"></i>`).join("");
+  return `<section class="card daily">
+    <div class="dl"><div class="dh"><span class="ai">${ICON.drop}</span><div><b>${w} av ${wg}</b><small>glas vatten</small></div></div>
+      <div class="glasses" aria-hidden="true">${glasses}</div>
+      <div class="wbtns"><button class="round" id="wminus" aria-label="Ett glas mindre" ${w ? "" : "disabled"}>−</button><button class="round on" id="wplus" aria-label="Ett glas till">+</button></div></div>
+    <button class="dl dsteps" id="stepsbtn" aria-label="Steg idag, tryck för att ändra"><div class="dh"><span class="ai">${ICON.steps}</span><div><b>${st != null ? fmt(st, 0) : "–"}</b><small>steg${d.daily?.stepsFrom === "hälsa" ? " · från Apple Hälsa" : ""}</small></div></div>
+      <div class="bar"><i style="width:${st ? Math.min(100, (st / sg) * 100) : 0}%"></i></div><small class="muted">mål ${fmt(sg, 0)}</small></button>
+  </section>`;
+}
+function bindDaily() {
+  const setW = async (delta) => {
+    const w = Math.max(0, (S.day.daily?.water ?? 0) + delta);
+    S.day.daily = { ...S.day.daily, water: w }; renderIdag();
+    try { S.day.daily = await api("daily/" + S.date, { method: "PUT", body: { water: w } }); } catch { toast("Kunde inte spara"); await loadDay(); renderIdag(); }
+  };
+  $("#wplus").onclick = () => setW(1);
+  $("#wminus").onclick = () => setW(-1);
+  $("#stepsbtn").onclick = () => {
+    const st = S.day.daily?.steps;
+    openSheet(`<div class="ph"><h2 id="sheet-title">Steg ${esc(dayLabel(S.date).toLowerCase())}</h2><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
+      <label for="stv">Antal steg</label><input class="field" id="stv" inputmode="numeric" value="${st ?? ""}" placeholder="t.ex. 7500">
+      <p class="small muted">Med Apple Hälsa-kopplingen (under Profil) fylls stegen i automatiskt.</p>
+      <button class="btn" id="stsave" style="margin-top:14px">Spara</button>`);
+    $("#stsave").onclick = async () => {
+      const v = $("#stv").value.replace(/\s/g, "");
+      try { S.day.daily = await api("daily/" + S.date, { method: "PUT", body: { steps: v === "" ? null : Number(v) } }); closeSheet(); renderIdag(); }
+      catch { toast("Skriv antal steg som en siffra"); }
+    };
+    setTimeout(() => $("#stv").focus(), 250);
+  };
+}
+
+/* ---- ändra post ---- */
+async function editEntry(id) {
+  const e = S.day.entries.find((x) => x.id === id); if (!e) return;
+  try { const f = await api("food/" + e.foodId); openDetail(f, e.meal, e); } catch { toast("Kunde inte öppna"); }
+}
+
+/* ---- veckosammanfattning ---- */
+async function openSummary(date) {
+  openSheet(`<div class="ph"><h2 id="sheet-title">Veckan</h2><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div><div id="sumb"><div class="skel" style="height:200px"></div></div>`);
+  let s; try { s = await api("summary/" + date); } catch { $("#sumb").innerHTML = `<div class="empty">Kunde inte hämta sammanfattningen.</div>`; return; }
+  const dl = (d) => new Date(d + "T12:00:00").toLocaleDateString("sv-SE", { day: "numeric", month: "short" });
+  const wd = ["M", "T", "O", "T", "F", "L", "S"], maxP = Math.max(s.budget * 1.3, ...s.days.map((d) => d.points));
+  const isNow = s.weekStart <= today() && today() <= s.weekEnd;
+  const lines = [];
+  if (s.daysLogged) lines.push(`Du loggade ${s.daysLogged} av 7 dagar och höll dig inom dagspoängen ${s.daysWithin} av dem.`);
+  else lines.push("Ingen mat loggad den här veckan.");
+  if (s.weeklyUsed || s.weeklyOver) lines.push(s.weeklyOver ? `Veckopotten tog slut – ${s.weeklyOver} p över.` : `Du använde ${s.weeklyUsed} av ${s.weekly} p i veckopotten.`);
+  else if (s.daysLogged) lines.push("Veckopotten behövde inte användas. 💪");
+  if (s.weight?.change != null) lines.push(s.weight.change < 0 ? `Vikten gick ner ${fmt(-s.weight.change)} kg. 🎉` : s.weight.change > 0 ? `Vikten gick upp ${fmt(s.weight.change)} kg.` : "Vikten låg still.");
+  $("#sumb").innerHTML = `
+    <div class="sumnav"><button class="x" id="sprev" aria-label="Föregående vecka">${ICON.left}</button><b>${dl(s.weekStart)} – ${dl(s.weekEnd)}</b>
+      <button class="x" id="snext" aria-label="Nästa vecka" ${isNow ? "disabled" : ""}>${ICON.right}</button></div>
+    <div class="week" style="margin:14px 0 6px">${s.days.map((d, i) => `<div class="wd ${d.points > s.budget ? "over" : ""}"><div class="col"><i style="height:${Math.round((d.points / maxP) * 100)}%"></i></div>${wd[i]}</div>`).join("")}</div>
+    <div class="kpis sumk"><div><span>Poäng totalt</span><b>${s.total}</b></div><div><span>Vikt</span><b>${s.weight ? fmt(s.weight.end) + " kg" : "–"}</b></div>
+      <div><span>Steg/dag</span><b>${s.avgSteps != null ? fmt(s.avgSteps, 0) : "–"}</b></div><div><span>Vatten/dag</span><b>${s.avgWater != null ? fmt(s.avgWater) + " glas" : "–"}</b></div></div>
+    <ul class="sumlines">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`;
+  $("#sprev").onclick = () => openSummary(addDays(s.weekStart, -7));
+  if (!isNow) $("#snext").onclick = () => openSummary(addDays(s.weekStart, 7));
+}
+
 // Lägger till flera poster på en gång och visar en gemensam Ångra
 async function addedMany(list, what) {
   await loadDay(); renderIdag();
@@ -198,13 +272,13 @@ async function openAdd(meal) {
   setTimeout(() => q.focus(), 250);
 }
 
-function openDetail(f, meal) {
+function openDetail(f, meal, entry = null) {
   const perPortion = f.points != null;
-  let amount = perPortion ? 1 : f.lastGrams || 100, m = meal;
+  let amount = entry ? entry.grams : perPortion ? 1 : f.lastGrams || 100, m = meal;
   const presets = perPortion ? [0.5, 1, 2, 3] : [...new Set([...(f.portion_g ? [Math.round(f.portion_g)] : []), 25, 50, 100, 150, 200, 300])].sort((a, b) => a - b);
-  if (!perPortion && !f.lastGrams && f.portion_g) amount = Math.round(f.portion_g);
+  if (!entry && !perPortion && !f.lastGrams && f.portion_g) amount = Math.round(f.portion_g);
   const pts = () => perPortion ? Math.max(0, Math.round(f.points * amount)) : f.zero ? 0 : Math.max(0, Math.round((f.kcal + 4 * f.satfat + 4 * f.sugar - 3 * f.protein) * amount / 100 / 33));
-  openSheet(`<div class="ph"><button class="x" id="back" aria-label="Tillbaka">${ICON.left}</button><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
+  openSheet(`<div class="ph">${entry ? "<span></span>" : `<button class="x" id="back" aria-label="Tillbaka">${ICON.left}</button>`}<button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
     <div class="detail">
       <h2 id="sheet-title" style="font-size:1.3rem">${esc(f.name)}</h2>
       <div class="small muted">${esc(f.group || "")}${f.zero ? ' · <span class="zero-badge">0 poäng</span>' : ""}</div>
@@ -216,7 +290,8 @@ function openDetail(f, meal) {
       <div class="chips" id="pre">${presets.map((p) => `<button class="chip ${p == amount ? "on" : ""}" data-p="${p}">${fmt(p)}${perPortion ? "" : " g"}${!perPortion && f.portion_g && p === Math.round(f.portion_g) ? " · portion" : ""}</button>`).join("")}</div>
       <label>Måltid</label>
       <div class="chips" id="meals">${MEALS.map(([k, l]) => `<button class="chip ${k === m ? "on" : ""}" data-m="${k}">${l}</button>`).join("")}</div>
-      <button class="btn" id="save" style="margin-top:20px">Lägg till</button>
+      <button class="btn" id="save" style="margin-top:20px">${entry ? "Spara ändring" : "Lägg till"}</button>
+      ${entry ? `<button class="btn ghost" id="edel" style="margin-top:10px">Ta bort</button>` : ""}
     </div>`);
   const amt = $("#amt"), step = perPortion ? 0.5 : (amount >= 100 ? 25 : 10);
   const upd = () => { const v = parseFloat(String(amt.value).replace(",", ".")); amount = v > 0 ? v : 0; $("#pts").textContent = amount ? pts() : "–";
@@ -226,6 +301,15 @@ function openDetail(f, meal) {
   $("#plus").onclick = () => { amt.value = +(amount + step).toFixed(2); upd(); };
   panel.querySelectorAll("#pre .chip").forEach((c) => (c.onclick = () => { amt.value = c.dataset.p; upd(); }));
   panel.querySelectorAll("#meals .chip").forEach((c) => (c.onclick = () => { m = c.dataset.m; panel.querySelectorAll("#meals .chip").forEach((x) => x.classList.toggle("on", x === c)); }));
+  if (entry) {
+    $("#edel").onclick = () => { closeSheet(); removeEntry(entry.id); };
+    $("#save").onclick = async () => {
+      $("#save").disabled = true;
+      try { const e = await api("entries/" + entry.id, { method: "PUT", body: { grams: amount, meal: m } }); closeSheet(); await loadDay(); renderIdag(); toast(`Ändrat · ${e.points} p`); }
+      catch { $("#save").disabled = false; toast("Kunde inte spara, försök igen"); }
+    };
+    return;
+  }
   $("#back").onclick = () => openAdd(m);
   $("#save").onclick = async () => {
     $("#save").disabled = true;
@@ -468,7 +552,19 @@ function renderProfil() {
       <div><label for="pw">Veckopott</label><input class="field" id="pw" inputmode="numeric" value="${p.weekly}"></div></div>
     <div class="row"><div><label for="ps">Startvikt kg</label><input class="field" id="ps" inputmode="decimal" value="${p.start_w != null ? fmt(p.start_w) : ""}"></div>
       <div><label for="pg">Målvikt kg</label><input class="field" id="pg" inputmode="decimal" value="${p.goal_w != null ? fmt(p.goal_w) : ""}"></div></div>
+    <div class="row"><div><label for="pwg">Vatten, glas/dag</label><input class="field" id="pwg" inputmode="numeric" value="${p.water_goal ?? 8}"></div>
+      <div><label for="psg">Steg/dag</label><input class="field" id="psg" inputmode="numeric" value="${p.steps_goal ?? 8000}"></div></div>
     <button class="btn" id="psave" style="margin-top:18px">Spara</button>
+  </section>
+  <section class="card">
+    <div class="meal-h"><div class="l"><span class="ai" style="margin-right:10px">${ICON.heart}</span><h2>Apple Hälsa och påminnelse</h2></div></div>
+    <p class="small muted">En genväg på iPhone skickar vikt och steg från Hälsa hit, loggar dagens kalorier i Hälsa och påminner dig på kvällen om du inte har loggat något.</p>
+    <button class="btn ghost" id="health">Koppla Apple Hälsa</button>
+  </section>
+  <section class="card">
+    <h2>Exportera</h2>
+    <p class="small muted">Ladda ner din data som CSV (öppnas i Excel eller Numbers).</p>
+    <div class="row"><a class="btn ghost dl-btn" href="api/export/dagbok.csv" download>${ICON.down} Matdagbok</a><a class="btn ghost dl-btn" href="api/export/dagar.csv" download>${ICON.down} Per dag</a></div>
   </section>
   <section class="card">
     <h2>Så räknas poängen</h2>
@@ -479,8 +575,45 @@ function renderProfil() {
   </section>`;
   const n = (id) => { const v = $(id).value.trim().replace(",", "."); return v === "" ? null : Number(v); };
   $("#psave").onclick = async () => {
-    try { S.me.profile = await api("profile", { method: "PUT", body: { name: $("#pn").value.trim(), daily: n("#pd"), weekly: n("#pw"), start_w: n("#ps"), goal_w: n("#pg") } });
-      S.day = null; toast("Sparat ✓"); } catch { toast("Kontrollera värdena (poäng per dag 5–80)"); }
+    try { S.me.profile = await api("profile", { method: "PUT", body: { name: $("#pn").value.trim(), daily: n("#pd"), weekly: n("#pw"), start_w: n("#ps"), goal_w: n("#pg"), water_goal: n("#pwg"), steps_goal: n("#psg") } });
+      S.day = null; toast("Sparat ✓"); } catch { toast("Kontrollera värdena (poäng 5–80, vatten 1–30 glas, steg 500–100 000)"); }
+  };
+  $("#health").onclick = () => openHealth();
+}
+
+/* ---- Apple Hälsa via Genvägar ---- */
+async function openHealth(newToken = null) {
+  const info = newToken ? null : (await api("health-token").catch(() => ({ token: null }))).token;
+  const url = new URL("api/hook/health", location.href).href;
+  const when = (t) => new Date(t).toLocaleString("sv-SE", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const copyRow = (label, val, id) => `<label>${label}</label><div class="copyrow"><code id="${id}">${esc(val)}</code><button class="scanbtn" data-copy="${id}" aria-label="Kopiera ${label.toLowerCase()}">${ICON.copy}</button></div>`;
+  openSheet(`<div class="ph"><h2 id="sheet-title">Apple Hälsa</h2><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
+    <p class="small muted" style="margin-top:0">Du bygger en genväg i appen <b>Genvägar</b> en gång (ca 5 minuter). Sedan körs den automatiskt varje kväll.</p>
+    ${newToken ? `<div class="notice">Kopiera nyckeln nu – den visas bara den här gången.</div>${copyRow("Adress", url, "hu")}${copyRow("Nyckel", newToken, "ht")}`
+      : info ? `<p class="small">✅ Kopplad sedan ${when(info.created)}${info.lastUsed ? ` · senast använd ${when(info.lastUsed)}` : " · inte använd än"}.</p>
+        <div class="row"><button class="btn ghost" id="hnew">Ny nyckel</button><button class="btn ghost" id="hdel">Koppla från</button></div>`
+      : `<button class="btn" id="hnew">Skapa nyckel</button>`}
+    <details class="howto" ${newToken ? "open" : ""}><summary>Så bygger du genvägen</summary><ol>
+      <li>Öppna <b>Genvägar</b> → <b>+</b>. Döp den till <i>Vikt</i>.</li>
+      <li>Lägg till <b>Hitta hälsoexempel</b>: typ <i>Vikt</i>, sortera på <i>Startdatum</i>, <i>Senaste först</i>, begränsa till <i>1</i>.</li>
+      <li>Lägg till <b>Hitta hälsoexempel</b> igen: typ <i>Steg</i>, startdatum <i>är idag</i>, gruppera efter <i>Dag</i>. Lägg efter den till <b>Beräkna statistik</b> → <i>Summa</i>.</li>
+      <li>Lägg till <b>Hämta innehåll i URL</b>: klistra in adressen ovan. Metod <i>POST</i>. Under Rubriker: <i>Authorization</i> = <i>Bearer </i> + nyckeln (med mellanslag efter Bearer). Brödtext <i>JSON</i>: fältet <i>weight</i> = Hälsoexempel (steg 2), fältet <i>steps</i> = Statistik (steg 3).</li>
+      <li>Lägg till <b>Hämta ordboksvärde</b> <i>kcal</i> → <b>Om</b> kcal är större än 0 → <b>Logga hälsoexempel</b>: <i>Energi i kosten</i>, värde = ordboksvärdet, enhet kcal.</li>
+      <li>Lägg till <b>Hämta ordboksvärde</b> <i>reminder</i> → <b>Om</b> den <i>har något värde</i> → <b>Visa notis</b> med värdet.</li>
+      <li>Kör genvägen en gång och godkänn frågorna om Hälsa.</li>
+      <li>Fliken <b>Automation</b> → <b>+</b> → <i>Tid på dagen</i>, t.ex. 21:00 varje dag → välj genvägen <i>Vikt</i> → <i>Kör direkt</i>.</li>
+    </ol><p class="small muted">Genvägen loggar dagens kalorier i Hälsa en gång per körning – kör den därför bara en gång per dag. Mat med poäng per portion (egen mat utan näringsvärde) räknas inte med i kalorierna.</p></details>`);
+  panel.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = async () => {
+    try { await navigator.clipboard.writeText($("#" + b.dataset.copy).textContent); toast("Kopierat"); }
+    catch { const r = document.createRange(); r.selectNodeContents($("#" + b.dataset.copy)); getSelection().removeAllRanges(); getSelection().addRange(r); toast("Markerat – kopiera med Kopiera"); }
+  }));
+  if ($("#hnew")) $("#hnew").onclick = async () => {
+    if (info && !confirm("Skapa en ny nyckel? Den gamla slutar fungera och du behöver byta nyckel i genvägen.")) return;
+    try { const r = await api("health-token", { method: "POST" }); openHealth(r.token); } catch { toast("Kunde inte skapa nyckel"); }
+  };
+  if ($("#hdel")) $("#hdel").onclick = async () => {
+    if (!confirm("Koppla från Apple Hälsa? Genvägen slutar fungera.")) return;
+    await api("health-token", { method: "DELETE" }); openHealth(); toast("Frånkopplad");
   };
 }
 

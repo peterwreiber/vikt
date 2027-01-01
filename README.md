@@ -11,6 +11,11 @@ En enkel poäng- och viktdagbok för hela familjen, som du kör själv – utan 
 - **Samma som igår**: tom måltid får en knapp som kopierar gårdagens.
 - **Sparade måltider**: spara t.ex. "Vanlig frukost" och lägg in den med ett tryck.
 - **Vikt** med graf, start- och målvikt.
+- **Vatten och steg** per dag med egna mål.
+- **Veckosammanfattning**: poäng, veckopott, vikt, steg och vatten – bläddra bakåt vecka för vecka.
+- **Ändra en post** (mängd eller måltid) direkt från dagen.
+- **Export** till CSV (matdagbok och per dag).
+- **Apple Hälsa och kvällspåminnelse** via iOS Genvägar: varje person skapar en egen nyckel under Profil. Genvägen skickar vikt och steg till appen, loggar dagens kalorier som "Energi i kosten" i Hälsa och visar en notis om inget är loggat. Instruktioner finns i appen.
 - Flera personer: var och en ser bara sin egen data.
 
 ## Teknik
@@ -18,6 +23,8 @@ En enkel poäng- och viktdagbok för hela familjen, som du kör själv – utan 
 Node 22 (inbyggda `node:sqlite`), ren HTML/CSS/JS utan byggsteg och utan npm-beroenden. All data i en SQLite-fil.
 
 **Inloggning** sköts av [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) framför appen: servern verifierar `Cf-Access-Jwt-Assertion` mot teamets nycklar och använder e-postadressen som användar-id. Appen ska alltså inte exponeras direkt mot internet utan Access (eller motsvarande) framför.
+
+Undantag: `/api/hook/*` (Genvägar) autentiseras av appen själv med en personlig nyckel (`Authorization: Bearer vk_…`, bara SHA-256-hashen sparas). Lägg en Access-applikation med policyn *Bypass* på just den sökvägen, annars fastnar genvägen på inloggningen.
 
 ## Kom igång
 

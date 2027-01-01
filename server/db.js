@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import crypto from "node:crypto";
 import { calcPoints, isZeroFood } from "./points.js";
 
 // Vardagsord som heter annat i Livsmedelsverkets databas
@@ -22,7 +23,13 @@ export function openDb(path, seedFoods = []) {
     CREATE INDEX IF NOT EXISTS plate_log_e ON plate_log(email, ts);
     CREATE TABLE IF NOT EXISTS saved_meals(id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, name TEXT, items TEXT, created INTEGER);
     CREATE INDEX IF NOT EXISTS saved_meals_e ON saved_meals(email);
+    CREATE TABLE IF NOT EXISTS daily(email TEXT, date TEXT, water INTEGER DEFAULT 0, steps INTEGER, steps_src TEXT, PRIMARY KEY(email, date));
+    CREATE TABLE IF NOT EXISTS hook_tokens(hash TEXT PRIMARY KEY, email TEXT UNIQUE, created INTEGER, last_used INTEGER);
   `);
+  // Kolumner som tillkommit efter 1.0 (SQLite saknar ADD COLUMN IF NOT EXISTS)
+  const addCol = (t, c, def) => { if (!db.prepare(`PRAGMA table_info(${t})`).all().some((r) => r.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`); };
+  addCol("profiles", "water_goal", "INTEGER");
+  addCol("profiles", "steps_goal", "INTEGER");
   // Livsmedelsverkets livsmedel (owner NULL) uppdateras vid varje start
   const up = db.prepare(`INSERT INTO foods(id,name,name_lc,grp,kcal,satfat,sugar,protein,fat,carbs,fiber,zero) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_lc=excluded.name_lc,grp=excluded.grp,kcal=excluded.kcal,satfat=excluded.satfat,
@@ -31,10 +38,17 @@ export function openDb(path, seedFoods = []) {
   for (const f of seedFoods) up.run(f.id, f.name.trim(), lc(f.name.trim()), f.group || "", f.kcal || 0, f.satfat || 0, f.sugar || 0, f.protein || 0,
     f.fat || 0, f.carbs || 0, f.fiber || 0, isZeroFood(f.name, f.group) ? 1 : 0);
   db.exec("COMMIT");
+  // kcal per post (1.4.0) – fylls i för gamla poster efter att livsmedlen lästs in
+  if (!db.prepare("PRAGMA table_info(entries)").all().some((r) => r.name === "kcal")) {
+    db.exec("ALTER TABLE entries ADD COLUMN kcal REAL");
+    db.exec("UPDATE entries SET kcal = (SELECT CASE WHEN f.points IS NULL THEN ROUND(f.kcal * entries.grams / 100) END FROM foods f WHERE f.id = entries.food_id)");
+  }
 
   const toFood = (r) => r && ({ id: r.id, name: r.name, group: r.grp, kcal: r.kcal, satfat: r.satfat, sugar: r.sugar, protein: r.protein,
     fat: r.fat, carbs: r.carbs, fiber: r.fiber, zero: !!r.zero, custom: !!r.owner, points: r.points, portion_g: r.portion_g, portion_name: r.portion_name });
   const nextId = () => Math.max(999999, db.prepare("SELECT MAX(id) m FROM foods").get().m || 0) + 1;
+  const entryKcal = (f, grams) => (f.points == null && f.kcal ? Math.round((f.kcal * grams) / 100) : null);
+  const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
   const getFood = (id, email) => toFood(db.prepare("SELECT * FROM foods WHERE id=? AND (owner IS NULL OR owner=?)").get(id, email));
 
   return {
@@ -90,8 +104,8 @@ export function openDb(path, seedFoods = []) {
     addEntry(email, { date, meal, foodId, grams }) {
       const f = getFood(foodId, email); if (!f) return null;
       const points = calcPoints(f, grams);
-      const r = db.prepare("INSERT INTO entries(email,date,meal,food_id,food_name,grams,points,created) VALUES(?,?,?,?,?,?,?,?)")
-        .run(email, date, meal, f.id, f.name, grams, points, Date.now());
+      const r = db.prepare("INSERT INTO entries(email,date,meal,food_id,food_name,grams,points,created,kcal) VALUES(?,?,?,?,?,?,?,?,?)")
+        .run(email, date, meal, f.id, f.name, grams, points, Date.now(), entryKcal(f, grams));
       return { id: Number(r.lastInsertRowid), date, meal, foodId: f.id, name: f.name, grams, points, custom: f.custom, portion_name: f.portion_name };
     },
     // Lägger till flera poster i en transaktion (poängen räknas om med dagens näringsvärden)
@@ -123,10 +137,45 @@ export function openDb(path, seedFoods = []) {
       const m = this.savedMeals(email).find((x) => x.id === id);
       return m ? this.addEntries(email, date, meal, m.items) : null;
     },
+    updateEntry(email, id, { grams, meal }) {
+      const e = db.prepare("SELECT * FROM entries WHERE id=? AND email=?").get(id, email); if (!e) return null;
+      const f = getFood(e.food_id, email); if (!f) return null;
+      db.prepare("UPDATE entries SET grams=?, meal=?, points=?, kcal=? WHERE id=?").run(grams, meal, calcPoints(f, grams), entryKcal(f, grams), id);
+      return this.entriesFor(email, e.date, e.date).find((x) => x.id === id);
+    },
+    getDaily(email, date) {
+      const r = db.prepare("SELECT water, steps, steps_src FROM daily WHERE email=? AND date=?").get(email, date);
+      return { water: r?.water ?? 0, steps: r?.steps ?? null, stepsFrom: r?.steps_src ?? null };
+    },
+    // Sätter de fält som skickas (water/steps), övriga lämnas orörda
+    setDaily(email, date, { water, steps, src = "manuell" }) {
+      const cur = this.getDaily(email, date);
+      const w = water ?? cur.water, s = steps !== undefined ? steps : cur.steps, ss = steps !== undefined ? (steps == null ? null : src) : cur.stepsFrom;
+      db.prepare(`INSERT INTO daily(email,date,water,steps,steps_src) VALUES(?,?,?,?,?) ON CONFLICT(email,date) DO UPDATE SET
+        water=excluded.water, steps=excluded.steps, steps_src=excluded.steps_src`).run(email, date, w, s, ss);
+      return this.getDaily(email, date);
+    },
+    dailyRange(email, from, to) { return db.prepare("SELECT date, water, steps FROM daily WHERE email=? AND date BETWEEN ? AND ? ORDER BY date").all(email, from, to); },
+    // Personlig nyckel för Genvägar/Apple Hälsa. Bara hashen sparas; nyckeln visas en gång.
+    createHookToken(email) {
+      const t = "vk_" + crypto.randomBytes(24).toString("base64url");
+      db.prepare("DELETE FROM hook_tokens WHERE email=?").run(email);
+      db.prepare("INSERT INTO hook_tokens(hash,email,created) VALUES(?,?,?)").run(sha(t), email, Date.now());
+      return t;
+    },
+    hookTokenInfo(email) { const r = db.prepare("SELECT created, last_used FROM hook_tokens WHERE email=?").get(email); return r ? { created: r.created, lastUsed: r.last_used } : null; },
+    deleteHookToken(email) { return db.prepare("DELETE FROM hook_tokens WHERE email=?").run(email).changes > 0; },
+    emailForHookToken(t) {
+      if (typeof t !== "string" || !/^vk_[A-Za-z0-9_-]{32}$/.test(t)) return null;
+      const r = db.prepare("SELECT email FROM hook_tokens WHERE hash=?").get(sha(t)); if (!r) return null;
+      db.prepare("UPDATE hook_tokens SET last_used=? WHERE hash=?").run(Date.now(), sha(t));
+      return r.email;
+    },
+    allEntries(email) { return db.prepare("SELECT date, meal, food_name, grams, points, kcal FROM entries WHERE email=? ORDER BY date, created, id").all(email); },
     deleteEntry(email, id) { return db.prepare("DELETE FROM entries WHERE id=? AND email=?").run(id, email).changes > 0; },
     entriesFor(email, from, to) {
       return db.prepare("SELECT e.*, f.portion_name, f.owner FROM entries e LEFT JOIN foods f ON f.id=e.food_id WHERE e.email=? AND e.date BETWEEN ? AND ? ORDER BY e.date, e.created")
-        .all(email, from, to).map((r) => ({ id: r.id, date: r.date, meal: r.meal, foodId: r.food_id, name: r.food_name, grams: r.grams, points: r.points,
+        .all(email, from, to).map((r) => ({ id: r.id, date: r.date, meal: r.meal, foodId: r.food_id, name: r.food_name, grams: r.grams, points: r.points, kcal: r.kcal,
           custom: !!r.owner, portion_name: r.portion_name }));
     },
     recentFoods(email, n = 12) {
@@ -136,13 +185,14 @@ export function openDb(path, seedFoods = []) {
     },
     getProfile(email) {
       const r = db.prepare("SELECT * FROM profiles WHERE email=?").get(email);
-      return r ? { email, name: r.name || "", daily: r.daily, weekly: r.weekly, start_w: r.start_w, goal_w: r.goal_w }
-        : { email, name: "", daily: 23, weekly: 35, start_w: null, goal_w: null };
+      return r ? { email, name: r.name || "", daily: r.daily, weekly: r.weekly, start_w: r.start_w, goal_w: r.goal_w, water_goal: r.water_goal ?? 8, steps_goal: r.steps_goal ?? 8000 }
+        : { email, name: "", daily: 23, weekly: 35, start_w: null, goal_w: null, water_goal: 8, steps_goal: 8000 };
     },
     saveProfile(email, p) {
-      db.prepare(`INSERT INTO profiles(email,name,daily,weekly,start_w,goal_w) VALUES(?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET
-        name=excluded.name,daily=excluded.daily,weekly=excluded.weekly,start_w=excluded.start_w,goal_w=excluded.goal_w`)
-        .run(email, String(p.name || "").slice(0, 40), p.daily, p.weekly, p.start_w ?? null, p.goal_w ?? null);
+      const cur = this.getProfile(email);
+      db.prepare(`INSERT INTO profiles(email,name,daily,weekly,start_w,goal_w,water_goal,steps_goal) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET
+        name=excluded.name,daily=excluded.daily,weekly=excluded.weekly,start_w=excluded.start_w,goal_w=excluded.goal_w,water_goal=excluded.water_goal,steps_goal=excluded.steps_goal`)
+        .run(email, String(p.name || "").slice(0, 40), p.daily, p.weekly, p.start_w ?? null, p.goal_w ?? null, p.water_goal ?? cur.water_goal, p.steps_goal ?? cur.steps_goal);
       return this.getProfile(email);
     },
     weights(email) { return db.prepare("SELECT date, kg FROM weights WHERE email=? ORDER BY date").all(email).map((r) => ({ date: r.date, kg: r.kg })); },
