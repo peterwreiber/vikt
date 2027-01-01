@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { openDb } from "./db.js";
 import { makeAuth } from "./auth.js";
-import { daySummary, weekStart } from "./points.js";
+import { daySummary, weekStart, plan, ACTIVITY, PACE } from "./points.js";
 import { fetchOff, parseOff } from "./off.js";
 import { makePlateAnalyzer, cleanPlate } from "./plate.js";
 
@@ -109,6 +109,24 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
     return { streak: s.current, longest: s.longest, loggedToday: s.today, badges: BADGES.map(show), fresh: BADGES.filter((b) => fresh.includes(b[0])).map(show) };
   }
 
+  // Plan-indata: validerat eller null
+  function planInput(o) {
+    const year = Number(todaySE(now()).slice(0, 4));
+    const height = num(o.height, 120, 230), weight = num(o.weight, 30, 300), birthYear = num(o.birth_year ?? o.birthYear, 1920, year - 10);
+    if (height == null || weight == null || birthYear == null) return null;
+    const sex = ["k", "m"].includes(o.sex) ? o.sex : null, activity = ACTIVITY[o.activity] ? o.activity : "latt", pace = PACE[o.pace] ? o.pace : "normal";
+    const goal = o.goal === undefined || o.goal === null || o.goal === "" ? null : num(o.goal, 30, 300);
+    return { sex, birthYear, height, weight, activity, pace, goal, year };
+  }
+  // Räknar om dagspoängen efter senaste vikt när automatiken är på. Returnerar nya värdet om det ändrades.
+  function autoDaily(email) {
+    const p = db.getProfile(email); if (!p.auto_points || !p.height || !p.birth_year) return null;
+    const ws = db.weights(email), w = ws[ws.length - 1]?.kg ?? p.start_w; if (!w) return null;
+    const inp = planInput({ ...p, weight: w, goal: p.goal_w }); if (!inp) return null;
+    const d = plan(inp).daily; if (d === p.daily) return null;
+    db.setDailyBudget(email, d); return d;
+  }
+
   function fastState(email) {
     const c = db.currentFast(email), t = now().getTime();
     return { now: t, current: c && { id: c.id, start: c.start, goal_h: c.goal_h, hours: Math.round(((t - c.start) / 3600_000) * 10) / 10 },
@@ -144,6 +162,7 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
         if (kg != null && kg > 400 && kg < 400000) kg = kg / 1000; // gram → kg
         if (kg == null || kg < 20 || kg > 400) return send(res, 400, { error: "weight" });
         db.saveWeight(email, date, Math.round(kg * 10) / 10); saved.weight = Math.round(kg * 10) / 10;
+        const nd = autoDaily(email); if (nd) saved.daily = nd;
       }
       if (b.steps != null && b.steps !== "") {
         const s = loose(b.steps); if (s == null || s < 0 || s > 200000) return send(res, 400, { error: "steps" });
@@ -161,6 +180,10 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
       return send(res, 200, { streak: a.streak, loggedToday: a.loggedToday, fresh: a.fresh, cheers: db.unseenCheers(email), fast: prof.fasting ? fastState(email) : null });
     }
     if (p === "/api/achievements" && m === "GET") return send(res, 200, achievements(email));
+    if (p === "/api/plan" && m === "GET") {
+      const inp = planInput(Object.fromEntries(new URL(req.url, "http://x").searchParams));
+      return inp ? send(res, 200, plan(inp)) : send(res, 400, { error: "invalid" });
+    }
     if (p === "/api/quick" && m === "POST") {
       const b = await body(req), pts = num(b.points, 0, 200), kcal = b.kcal === "" || b.kcal == null ? null : num(b.kcal, 0, 10000);
       if (!DATE.test(b.date || "") || !MEALS.has(b.meal) || pts == null || (b.kcal != null && b.kcal !== "" && kcal == null)) return send(res, 400, { error: "invalid" });
@@ -231,8 +254,18 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
       const water_goal = opt(b.water_goal, 1, 30), steps_goal = opt(b.steps_goal, 500, 100000);
       if (water_goal === null || steps_goal === null) return send(res, 400, { error: "goals" });
       const flag = (v) => (v === undefined ? undefined : !!v);
-      return send(res, 200, db.saveProfile(email, { name: b.name, daily: Math.round(daily), weekly: Math.round(weekly), start_w: w(b.start_w), goal_w: w(b.goal_w),
-        water_goal: water_goal && Math.round(water_goal), steps_goal: steps_goal && Math.round(steps_goal), share: flag(b.share), fasting: flag(b.fasting) }));
+      const year = Number(todaySE(now()).slice(0, 4));
+      const body2 = { height: opt(b.height, 120, 230), birth_year: opt(b.birth_year, 1920, year - 10) };
+      if (body2.height === null || body2.birth_year === null) return send(res, 400, { error: "body" });
+      if (b.sex !== undefined && ![null, "", "k", "m"].includes(b.sex)) return send(res, 400, { error: "sex" });
+      if (b.activity !== undefined && b.activity !== null && !ACTIVITY[b.activity]) return send(res, 400, { error: "activity" });
+      if (b.pace !== undefined && b.pace !== null && !PACE[b.pace]) return send(res, 400, { error: "pace" });
+      db.saveProfile(email, { name: b.name, daily: Math.round(daily), weekly: Math.round(weekly), start_w: w(b.start_w), goal_w: w(b.goal_w),
+        water_goal: water_goal && Math.round(water_goal), steps_goal: steps_goal && Math.round(steps_goal), share: flag(b.share), fasting: flag(b.fasting),
+        height: body2.height, birth_year: body2.birth_year && Math.round(body2.birth_year), sex: b.sex === undefined ? undefined : b.sex || null,
+        activity: b.activity, pace: b.pace, auto_points: flag(b.auto_points) });
+      autoDaily(email);
+      return send(res, 200, db.getProfile(email));
     }
     if (p === "/api/foods" && m === "GET") return send(res, 200, db.searchFoods(new URL(req.url, "http://x").searchParams.get("q") || "", email));
     if (p === "/api/recent" && m === "GET") return send(res, 200, db.recentFoods(email, 12));
@@ -324,7 +357,7 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
     if (p === "/api/weights" && m === "POST") {
       const b = await body(req), kg = num(b.kg, 20, 400);
       if (!DATE.test(b.date || "") || kg == null) return send(res, 400, { error: "invalid" });
-      db.saveWeight(email, b.date, Math.round(kg * 10) / 10); return send(res, 201, { ok: true });
+      db.saveWeight(email, b.date, Math.round(kg * 10) / 10); return send(res, 201, { ok: true, daily: autoDaily(email) });
     }
     if ((mm = p.match(/^\/api\/weights\/([\d-]+)$/)) && m === "DELETE") return db.deleteWeight(email, mm[1]) ? send(res, 200, { ok: true }) : send(res, 404, { error: "not_found" });
     return send(res, 404, { error: "not_found" });

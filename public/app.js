@@ -93,6 +93,7 @@ function renderIdag() {
       <div class="stat"><span>Veckopott kvar</span><b style="color:var(--week)">${s.weeklyLeft} av ${s.weekly}</b><div class="bar"><i style="width:${weekUsedPct}%"></i></div></div>
     </div>
   </section>
+  ${d.profile.name && !d.profile.height && !planDismissed() ? `<section class="card plancta"><button id="plancta"><span class="ai">⚖️</span><span><b>Räkna ut dina poäng</b><small>Utifrån längd, vikt och mål – och få ett förslag på målvikt.</small></span></button><button class="x" id="plannx" aria-label="Inte nu">${ICON.x}</button></section>` : ""}
   ${d.profile.fasting && S.extras?.fast ? fastCard(S.extras.fast) : ""}
   ${dailyCard(d)}
   <section class="card">
@@ -122,6 +123,7 @@ function renderIdag() {
   app.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => editEntry(Number(b.dataset.edit))));
   $("#sumbtn").onclick = () => openSummary(S.date);
   bindDaily(); bindFast(); bindFamily();
+  if ($("#plancta")) { $("#plancta").onclick = () => openPlan(2); $("#plannx").onclick = () => { try { localStorage.setItem("vikt-plan-nx", "1"); } catch {} renderIdag(); }; }
   app.querySelectorAll("[data-savem]").forEach((b) => (b.onclick = () => openSaveMeal(b.dataset.savem)));
 }
 /* ---- vatten & steg ---- */
@@ -697,8 +699,9 @@ async function renderVikt() {
   $("#wsave").onclick = async () => {
     const kg = parseFloat($("#wkg").value.replace(",", "."));
     if (!(kg >= 20 && kg <= 400)) { $("#wkg").focus(); return toast("Skriv vikten i kg, t.ex. 82,4"); }
-    await api("weights", { method: "POST", body: { date: $("#wd").value || today(), kg } });
-    S.weights = await api("weights"); renderVikt(); toast("Vägning sparad");
+    const r = await api("weights", { method: "POST", body: { date: $("#wd").value || today(), kg } });
+    if (r.daily) { S.me.profile.daily = r.daily; S.day = null; }
+    S.weights = await api("weights"); renderVikt(); toast(r.daily ? `Vägning sparad · dina dagspoäng är nu ${r.daily}` : "Vägning sparad");
   };
   app.querySelectorAll("[data-wdel]").forEach((b) => (b.onclick = async () => { await api("weights/" + b.dataset.wdel, { method: "DELETE" }); S.weights = await api("weights"); renderVikt(); }));
 }
@@ -710,7 +713,7 @@ function renderProfil() {
   <div class="top"><div><div class="hello">${esc(S.me.email)}</div><h1>Profil</h1></div></div>
   <section class="card">
     <label for="pn" style="margin-top:0">Namn</label><input class="field" id="pn" value="${esc(p.name)}" placeholder="Vad ska vi kalla dig?" maxlength="40">
-    <div class="row"><div><label for="pd">Poäng per dag</label><input class="field" id="pd" inputmode="numeric" value="${p.daily}"></div>
+    <div class="row"><div><label for="pd">Poäng per dag</label><input class="field" id="pd" inputmode="numeric" value="${p.daily}" ${p.auto_points ? 'readonly title="Räknas automatiskt"' : ""}>${p.auto_points ? '<small class="muted">räknas automatiskt</small>' : ""}</div>
       <div><label for="pw">Veckopott</label><input class="field" id="pw" inputmode="numeric" value="${p.weekly}"></div></div>
     <div class="row"><div><label for="ps">Startvikt kg</label><input class="field" id="ps" inputmode="decimal" value="${p.start_w != null ? fmt(p.start_w) : ""}"></div>
       <div><label for="pg">Målvikt kg</label><input class="field" id="pg" inputmode="decimal" value="${p.goal_w != null ? fmt(p.goal_w) : ""}"></div></div>
@@ -719,6 +722,11 @@ function renderProfil() {
     <label class="toggle"><input type="checkbox" id="pfast" ${p.fasting ? "checked" : ""}><span><b>Fastetimer</b><small>Visa en timer för periodisk fasta på Idag</small></span></label>
     <label class="toggle"><input type="checkbox" id="pshare" ${p.share ? "checked" : ""}><span><b>Dela min svit med familjen</b><small>De ser ditt namn, hur många dagar i rad du loggat och antal utmärkelser – aldrig vad du äter eller väger</small></span></label>
     <button class="btn" id="psave" style="margin-top:18px">Spara</button>
+  </section>
+  <section class="card"><div class="meal-h"><div class="l"><span class="ai" style="margin-right:10px">⚖️</span><h2>Kropp och mål</h2></div></div>
+    <div id="bodyinfo" class="small muted" style="margin:8px 0 12px">${p.height ? "…" : "Fyll i längd, vikt och mål så räknar appen ut dina dagspoäng och föreslår en målvikt."}</div>
+    ${p.height ? `<label class="toggle" style="margin:0 0 14px"><input type="checkbox" id="pauto" ${p.auto_points ? "checked" : ""}><span><b>Räkna om poängen automatiskt</b><small>När du väger in dig justeras dagspoängen efter din nya vikt</small></span></label>` : ""}
+    <button class="btn ${p.height ? "ghost" : ""}" id="planbtn">${p.height ? "Ändra uppgifter och räkna om" : "Räkna ut mina poäng"}</button>
   </section>
   <section class="card"><div class="meal-h"><h2>Utmärkelser</h2><span class="small muted" id="blong"></span></div><div class="badges" id="badges"><div class="skel" style="height:90px"></div></div></section>
   <section class="card">
@@ -744,6 +752,17 @@ function renderProfil() {
       S.day = null; S.family = null; toast("Sparat ✓"); } catch { toast("Kontrollera värdena (poäng 5–80, vatten 1–30 glas, steg 500–100 000)"); }
   };
   $("#health").onclick = () => openHealth();
+  $("#planbtn").onclick = () => openPlan(2);
+  if ($("#pauto")) $("#pauto").onchange = async () => {
+    try { S.me.profile = await api("profile", { method: "PUT", body: { ...S.me.profile, auto_points: $("#pauto").checked } }); S.day = null; renderProfil(); toast($("#pauto")?.checked ?? S.me.profile.auto_points ? "Automatisk omräkning på" : "Automatisk omräkning av"); }
+    catch { toast("Kunde inte spara"); }
+  };
+  if (p.height) (async () => {
+    const ws = S.weights || (S.weights = await api("weights").catch(() => []));
+    const w = ws[ws.length - 1]?.kg ?? p.start_w; if (!w || !$("#bodyinfo")) return;
+    const pl = await api(`plan?${new URLSearchParams({ height: p.height, weight: w, birth_year: p.birth_year, sex: p.sex || "", activity: p.activity || "latt", pace: p.pace || "normal", goal: p.goal_w ?? "" })}`).catch(() => null);
+    if (pl && $("#bodyinfo")) $("#bodyinfo").innerHTML = `${fmt(p.height, 0)} cm · ${fmt(w)} kg · <b>BMI ${fmt(pl.bmi)}</b> (${pl.bmiClass})<br>Energibehov ca ${fmt(pl.tdee, 0)} kcal/dag${pl.losing ? ` · för att gå ner ca ${fmt(pl.targetKcal, 0)} kcal` : ""} · förslag ${pl.daily} p/dag`;
+  })();
   api("achievements").then((a) => {
     if (!$("#badges")) return;
     $("#blong").textContent = a.longest ? `längsta svit ${a.longest} dagar` : "";
@@ -788,6 +807,91 @@ async function openHealth(newToken = null) {
   };
 }
 
+/* ---- guide: kropp, BMI, målvikt och poäng ---- */
+const planDismissed = () => { try { return localStorage.getItem("vikt-plan-nx") === "1"; } catch { return false; } };
+const ACT = [["stilla", "Stillasittande", "Kontor, lite rörelse"], ["latt", "Lätt aktiv", "Promenader, tränar 1–2 ggr/v"], ["mattlig", "Måttligt aktiv", "Tränar 3–4 ggr/v eller rörligt jobb"], ["aktiv", "Mycket aktiv", "Tränar nästan dagligen eller fysiskt jobb"]];
+async function openPlan(step = 1) {
+  const p = S.me.profile, ws = S.weights || (S.weights = await api("weights").catch(() => []));
+  const st = { name: p.name || "", sex: p.sex || "", birth_year: p.birth_year || "", height: p.height || "", weight: ws[ws.length - 1]?.kg ?? p.start_w ?? "",
+    activity: p.activity || "latt", pace: p.pace || "normal", goal: p.goal_w ?? null, auto: p.height ? p.auto_points : true, plan: null, goalTouched: p.goal_w != null };
+  const first = step === 1;
+  const num = (v) => { const n = parseFloat(String(v).replace(",", ".")); return Number.isFinite(n) ? n : null; };
+  const dots = (n) => `<div class="steps">${[1, 2, 3, 4].filter((i) => first || i > 1).map((i) => `<i class="${i <= n ? "on" : ""}"></i>`).join("")}</div>`;
+  const shell = (n, title, body, next = "Nästa") => openSheet(`<div class="ph">${n > (first ? 1 : 2) ? `<button class="x" id="pback" aria-label="Tillbaka">${ICON.left}</button>` : "<span></span>"}${dots(n)}<button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
+    <h2 id="sheet-title" style="font-size:1.35rem;margin:4px 0 6px">${title}</h2>${body}<button class="btn" id="pnext" style="margin-top:22px">${next}</button>`);
+  const go = (n) => [null, s1, s2, s3, s4][n]();
+  function s1() {
+    shell(1, "Välkommen till Vikt 👋", `<p class="muted small" style="margin-top:0">Poäng- och viktdagbok för familjen. Först några frågor så att poängen passar just dig – det tar en minut.</p>
+      <label for="on">Vad heter du?</label><input class="field" id="on" maxlength="40" value="${esc(st.name)}" placeholder="Förnamn">`);
+    $("#pnext").onclick = () => { st.name = $("#on").value.trim(); if (!st.name) { $("#on").focus(); return toast("Skriv ditt namn"); } go(2); };
+    setTimeout(() => $("#on").focus(), 250);
+  }
+  function s2() {
+    shell(2, "Om dig", `<p class="muted small" style="margin-top:0">Används bara för att räkna ut ditt energibehov och BMI. Ingen annan ser det.</p>
+      <label>Kön</label><div class="chips" id="osex">${[["k", "Kvinna"], ["m", "Man"], ["", "Vill inte ange"]].map(([k, l]) => `<button class="chip ${st.sex === k ? "on" : ""}" data-m="${k}">${l}</button>`).join("")}</div>
+      <div class="row"><div><label for="oby">Födelseår</label><input class="field" id="oby" inputmode="numeric" maxlength="4" placeholder="1985" value="${st.birth_year}"></div>
+        <div><label for="oh">Längd (cm)</label><input class="field" id="oh" inputmode="numeric" placeholder="170" value="${st.height}"></div></div>
+      <label for="ow">Vikt i dag (kg)</label><input class="field" id="ow" inputmode="decimal" placeholder="80,0" value="${st.weight !== "" ? fmt(st.weight) : ""}">`);
+    panelChips("#osex", (k) => (st.sex = k));
+    if ($("#pback")) $("#pback").onclick = () => go(1);
+    $("#pnext").onclick = () => {
+      const y = num($("#oby").value), h = num($("#oh").value), w = num($("#ow").value), yr = Number(today().slice(0, 4));
+      if (!(y >= 1920 && y <= yr - 10)) { $("#oby").focus(); return toast("Skriv födelseår, t.ex. 1985"); }
+      if (!(h >= 120 && h <= 230)) { $("#oh").focus(); return toast("Skriv längden i cm, t.ex. 172"); }
+      if (!(w >= 30 && w <= 300)) { $("#ow").focus(); return toast("Skriv vikten i kg, t.ex. 82,4"); }
+      if (w !== st.weight && !st.goalTouched) st.goal = null;
+      Object.assign(st, { birth_year: y, height: h, weight: w }); go(3);
+    };
+  }
+  function s3() {
+    shell(3, "Din vardag", `<label style="margin-top:0">Hur aktiv är du?</label><div class="opts" id="oact">${ACT.map(([k, l, d]) => `<button class="opt ${st.activity === k ? "on" : ""}" data-m="${k}"><b>${l}</b><small>${d}</small></button>`).join("")}</div>
+      <label>Hur snabbt vill du gå ner?</label><div class="opts two" id="opace"><button class="opt ${st.pace === "lugn" ? "on" : ""}" data-m="lugn"><b>Lugnt</b><small>ca 0,25 kg/vecka</small></button><button class="opt ${st.pace === "normal" ? "on" : ""}" data-m="normal"><b>Normalt</b><small>ca 0,5 kg/vecka</small></button></div>`);
+    const pick = (sel, key) => panel.querySelectorAll(sel + " .opt").forEach((b) => (b.onclick = () => { st[key] = b.dataset.m; panel.querySelectorAll(sel + " .opt").forEach((x) => x.classList.toggle("on", x === b)); }));
+    pick("#oact", "activity"); pick("#opace", "pace");
+    $("#pback").onclick = () => go(2); $("#pnext").onclick = () => go(4);
+  }
+  async function s4() {
+    const q = () => new URLSearchParams({ height: st.height, weight: st.weight, birth_year: st.birth_year, sex: st.sex, activity: st.activity, pace: st.pace, goal: st.goal ?? "" });
+    try { st.plan = await api("plan?" + q()); } catch { return toast("Kunde inte räkna, kontrollera uppgifterna"); }
+    if (st.goal == null) st.goal = st.plan.suggestedGoal;
+    const pl = st.plan, pos = (b) => Math.max(0, Math.min(100, ((b - 15) / 25) * 100));
+    shell(4, "Ditt förslag", `
+      <div class="bmi"><div><span class="muted small">BMI</span><b>${fmt(pl.bmi)}</b><span class="bmic ${pl.bmiClass}">${pl.bmiClass}</span></div>
+        <div class="bmiscale"><i class="seg u"></i><i class="seg n"></i><i class="seg o"></i><i class="seg f"></i><em style="left:${pos(pl.bmi)}%"></em></div>
+        <div class="bmilbl"><span>18,5</span><span>25</span><span>30</span></div></div>
+      <p class="small muted">Normalvikt för din längd är ${fmt(pl.healthy[0])}–${fmt(pl.healthy[1])} kg.${pl.minor ? " Du är under 18 – appen räknar då inte med något underskott. Prata med skolsköterska eller vårdcentral om du vill gå ner i vikt." : pl.bmiClass === "undervikt" ? " Ditt BMI är lågt – appen räknar därför inte med att du ska gå ner." : ""}</p>
+      <label for="og">Målvikt (kg)</label>
+      <div class="stepper"><button id="ogm" aria-label="Minska">−</button><input class="field" id="og" inputmode="decimal" value="${fmt(st.goal)}"><button id="ogp" aria-label="Öka">+</button></div>
+      <div class="chips">${pl.suggestedGoal !== st.weight ? `<button class="chip" data-g="${pl.suggestedGoal}">Förslag: ${fmt(pl.suggestedGoal)} kg (BMI 24,9)</button>` : ""}${pl.firstGoal ? `<button class="chip" data-g="${pl.firstGoal}">Första delmål: ${fmt(pl.firstGoal)} kg (−10 %)</button>` : ""}</div>
+      <div class="planres" id="pres"></div>
+      <label class="toggle"><input type="checkbox" id="oauto" ${st.auto ? "checked" : ""}><span><b>Räkna om automatiskt</b><small>Dagspoängen justeras när du väger in dig</small></span></label>
+      <p class="small muted">Beräkningen är en uppskattning (Mifflin–St Jeor) och inte medicinsk rådgivning. Du kan alltid ändra poängen under Profil.</p>`, first ? "Kom igång" : "Spara");
+    const res = () => { const x = st.plan;
+      $("#pres").innerHTML = `<div><b>${x.daily}</b><span>poäng/dag</span></div><div><b>${x.weekly}</b><span>veckopott</span></div><div><b>${fmt(x.targetKcal, 0)}</b><span>kcal/dag</span></div>
+        <p>${x.losing ? `Energibehov ca ${fmt(x.tdee, 0)} kcal – med underskott når du ${fmt(st.goal)} kg på ungefär ${x.weeksToGoal} veckor.` : "Du håller vikten på den här nivån."}</p>`; };
+    res();
+    let t; const upd = async (v) => { st.goal = v; st.goalTouched = true; clearTimeout(t); t = setTimeout(async () => { try { st.plan = await api("plan?" + q()); res(); } catch {} }, 200); };
+    $("#og").oninput = () => { const v = num($("#og").value); if (v >= 30 && v <= 300) upd(v); };
+    $("#ogm").onclick = () => { $("#og").value = fmt(st.goal - 0.5); upd(st.goal - 0.5); };
+    $("#ogp").onclick = () => { $("#og").value = fmt(st.goal + 0.5); upd(st.goal + 0.5); };
+    panel.querySelectorAll("[data-g]").forEach((b) => (b.onclick = () => { $("#og").value = fmt(Number(b.dataset.g)); upd(Number(b.dataset.g)); }));
+    $("#pback").onclick = () => go(3);
+    $("#pnext").onclick = async () => {
+      $("#pnext").disabled = true;
+      try {
+        const prof = await api("profile", { method: "PUT", body: { ...S.me.profile, name: st.name, daily: st.plan.daily, start_w: S.me.profile.start_w ?? st.weight, goal_w: st.goal,
+          height: st.height, sex: st.sex || null, birth_year: st.birth_year, activity: st.activity, pace: st.pace, auto_points: $("#oauto").checked } });
+        const last = S.weights[S.weights.length - 1];
+        if (!last || last.date !== today() || last.kg !== st.weight) await api("weights", { method: "POST", body: { date: today(), kg: st.weight } });
+        S.me.profile = await api("me").then((m) => m.profile).catch(() => prof); S.weights = null; S.day = null;
+        closeSheet(); await show(S.tab === "profil" && !first ? "profil" : "idag");
+        toast(`Klart! Du har ${S.me.profile.daily} poäng per dag${first ? " – lycka till!" : ""}`);
+      } catch { $("#pnext").disabled = false; toast("Kunde inte spara, försök igen"); }
+    };
+  }
+  go(step);
+}
+
 /* ---------------- start ---------------- */
 async function show(tab) {
   S.tab = tab; if (location.hash.slice(1) !== tab) history.replaceState(null, "", "#" + tab);
@@ -804,8 +908,8 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && S.
 (async () => {
   try { S.me = await api("me"); } catch { app.innerHTML = `<div class="empty"><div class="e">😕</div>Kunde inte ansluta. Försök igen om en stund.</div>`; return; }
   const h = location.hash.slice(1);
-  await show(!S.me.profile.name ? "profil" : ["idag", "vikt", "profil"].includes(h) ? h : "idag");
+  await show(["idag", "vikt", "profil"].includes(h) ? h : "idag");
   if (h === "add" && S.me.profile.name) openAdd(defaultMeal());
-  if (!S.me.profile.name) toast("Välkommen! Börja med att fylla i din profil");
+  if (!S.me.profile.name) openPlan(1);
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();

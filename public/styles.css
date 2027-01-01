@@ -294,3 +294,35 @@ label { display: block; font-size: .8rem; font-weight: 700; color: var(--muted);
 .badge span { font-size: 1.6rem; }
 .badge b { font-size: .8rem; }
 .badge small { font-size: .68rem; color: var(--muted); line-height: 1.25; }
+
+/* 1.6.0: guide, BMI, plan */
+.steps { display: flex; gap: 6px; }
+.steps i { width: 22px; height: 5px; border-radius: 9px; background: var(--line); }
+.steps i.on { background: var(--acc); }
+.opts { display: grid; gap: 8px; margin-top: 8px; }
+.opts.two { grid-template-columns: 1fr 1fr; }
+.opt { display: grid; gap: 2px; text-align: left; padding: 12px 14px; border-radius: 14px; border: 1.5px solid var(--line); background: var(--card); color: var(--ink); font: inherit; }
+.opt small { color: var(--muted); }
+.opt.on { border-color: var(--acc); background: var(--accsoft); }
+.bmi { background: var(--bg2); border-radius: 16px; padding: 14px; margin-top: 6px; }
+.bmi > div:first-child { display: flex; align-items: baseline; gap: 10px; }
+.bmi b { font-size: 2rem; font-weight: 800; }
+.bmic { font-weight: 800; font-size: .85rem; padding: 2px 10px; border-radius: 99px; }
+.bmic.normalvikt { background: #d9f3e6; color: #137a4c; } .bmic.övervikt { background: #fdebd3; color: #a35a0c; } .bmic.fetma { background: #fbdcd8; color: #b0341f; } .bmic.undervikt { background: #dcebfb; color: #1f5fa8; }
+.bmiscale { position: relative; display: grid; grid-template-columns: 14fr 26fr 20fr 40fr; gap: 3px; margin-top: 12px; }
+.bmiscale .seg { height: 10px; border-radius: 9px; }
+.seg.u { background: #8fc1f2; } .seg.n { background: #46c08a; } .seg.o { background: #f2b35e; } .seg.f { background: #e8735f; }
+.bmiscale em { position: absolute; top: -5px; width: 4px; height: 20px; margin-left: -2px; border-radius: 3px; background: var(--ink); box-shadow: 0 0 0 2px var(--bg2); }
+.bmilbl { position: relative; height: 16px; font-size: .7rem; color: var(--muted); margin-top: 4px; }
+.bmilbl span { position: absolute; transform: translateX(-50%); }
+.bmilbl span:nth-child(1) { left: 14%; } .bmilbl span:nth-child(2) { left: 40%; } .bmilbl span:nth-child(3) { left: 60%; }
+.planres { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 16px; }
+.planres div { background: var(--accsoft); border-radius: 14px; padding: 10px; text-align: center; display: grid; }
+.planres b { font-size: 1.5rem; font-weight: 800; color: var(--acc); }
+.planres span { font-size: .75rem; color: var(--muted); }
+.planres p { grid-column: 1 / -1; margin: 4px 0 0; font-size: .88rem; }
+.plancta { display: flex; align-items: center; gap: 6px; padding: 12px; }
+.plancta #plancta { flex: 1; display: flex; gap: 12px; align-items: center; text-align: left; border: 0; background: none; color: inherit; font: inherit; padding: 0; }
+.plancta #plancta span:last-child { display: grid; }
+.plancta small { color: var(--muted); }
+.plancta .x { background: none; color: var(--muted); }

@@ -25,3 +25,28 @@ export function daySummary(used, budget, priorDays, weeklyBudget) {
   const weeklyLeft = weeklyBudget - priorDays.reduce((s, p) => s + over(p), 0) - over(used);
   return { used, left: budget - used, weeklyLeft };
 }
+
+// ---- Personlig plan: BMI, målvikt och dagspoäng utifrån kropp och mål ----
+// Energibehov: Mifflin–St Jeor × aktivitetsfaktor. Underskott efter takt, aldrig under BMR eller ett golv.
+// Kcal → poäng: ca 20 % av intaget antas vara 0-poängsmat, och veckopotten (35 p ≈ 5 p/dag) dras av.
+export const ACTIVITY = { stilla: 1.2, latt: 1.375, mattlig: 1.55, aktiv: 1.725 };
+export const PACE = { lugn: 250, normal: 500 };
+const half = (x) => Math.round(x * 2) / 2;
+export function bmiClass(bmi) { return bmi < 18.5 ? "undervikt" : bmi < 25 ? "normalvikt" : bmi < 30 ? "övervikt" : "fetma"; }
+export function plan({ sex, birthYear, height, weight, activity = "latt", pace = "normal", goal = null, year = new Date().getFullYear() }) {
+  const h = height / 100, age = year - birthYear;
+  const bmi = Math.round((weight / (h * h)) * 10) / 10;
+  const healthy = [half(18.5 * h * h), half(24.9 * h * h)];
+  const suggestedGoal = bmi >= 25 ? healthy[1] : bmi < 18.5 ? healthy[0] : half(weight);
+  const firstGoal = suggestedGoal < weight * 0.9 ? half(weight * 0.9) : null;
+  const bmr = Math.round(10 * weight + 6.25 * height - 5 * age + (sex === "m" ? 5 : sex === "k" ? -161 : -78));
+  const tdee = Math.round(bmr * (ACTIVITY[activity] || ACTIVITY.latt));
+  const g = goal ?? suggestedGoal;
+  const minor = age < 18;
+  const losing = !minor && g < weight - 0.05;
+  const floor = Math.max(bmr, sex === "m" ? 1500 : sex === "k" ? 1200 : 1350);
+  const targetKcal = losing ? Math.max(floor, tdee - (PACE[pace] || PACE.normal)) : tdee;
+  const daily = Math.min(70, Math.max(23, Math.round((targetKcal * 0.8) / 33) - 5));
+  const weeksToGoal = losing ? Math.ceil(((weight - g) * 7700) / ((tdee - targetKcal) * 7)) : null;
+  return { bmi, bmiClass: bmiClass(bmi), healthy, suggestedGoal, firstGoal, bmr, tdee, targetKcal, daily, weekly: 35, losing, minor, age, weeksToGoal };
+}

@@ -4,6 +4,7 @@ En enkel poäng- och viktdagbok för hela familjen, som du kör själv – utan 
 
 ## Funktioner
 
+- **Personlig plan vid första start**: kön, födelseår, längd, vikt, aktivitet och takt ger BMI, förslag på målvikt (BMI 24,9, med delmål −10 %) och dagspoäng. Energibehov enligt Mifflin–St Jeor × aktivitetsfaktor, underskott 250/500 kcal (aldrig under BMR eller 1 200/1 500 kcal), omräknat till poäng (≈20 % 0-poängsmat, veckopotten avdragen, minst 23 p). Räknas om automatiskt vid invägning.
 - **Poäng per dag + veckopott.** Poäng = (kcal + 4·socker + 4·mättat fett − 3·protein) / 33 per portion. Frukt, bär, grönsaker, baljväxter och ägg är 0 poäng. Standard 23 p/dag och 35 p i veckopott (ändras i profilen).
 - **Drygt 2 600 livsmedel** från Livsmedelsverkets livsmedelsdatabas, plus egen mat (poäng per portion eller näringsvärde per 100 g).
 - **Streckkodsskanning** med kameran (inbyggd BarcodeDetector, annars ZXing – fungerar även på iPhone). Produkter slås upp i Open Food Facts och delas inom familjen.

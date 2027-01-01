@@ -37,6 +37,7 @@ export function openDb(path, seedFoods = []) {
   addCol("profiles", "steps_goal", "INTEGER");
   addCol("profiles", "share", "INTEGER DEFAULT 0");
   addCol("profiles", "fasting", "INTEGER DEFAULT 0");
+  for (const [c, t] of [["height", "REAL"], ["sex", "TEXT"], ["birth_year", "INTEGER"], ["activity", "TEXT"], ["pace", "TEXT"], ["auto_points", "INTEGER DEFAULT 0"]]) addCol("profiles", c, t);
   // Livsmedelsverkets livsmedel (owner NULL) uppdateras vid varje start
   const up = db.prepare(`INSERT INTO foods(id,name,name_lc,grp,kcal,satfat,sugar,protein,fat,carbs,fiber,zero) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_lc=excluded.name_lc,grp=excluded.grp,kcal=excluded.kcal,satfat=excluded.satfat,
@@ -268,8 +269,10 @@ export function openDb(path, seedFoods = []) {
     },
     getProfile(email) {
       const r = db.prepare("SELECT * FROM profiles WHERE email=?").get(email);
-      return r ? { email, name: r.name || "", daily: r.daily, weekly: r.weekly, start_w: r.start_w, goal_w: r.goal_w, water_goal: r.water_goal ?? 8, steps_goal: r.steps_goal ?? 8000, share: !!r.share, fasting: !!r.fasting }
-        : { email, name: "", daily: 23, weekly: 35, start_w: null, goal_w: null, water_goal: 8, steps_goal: 8000, share: false, fasting: false };
+      return r ? { email, name: r.name || "", daily: r.daily, weekly: r.weekly, start_w: r.start_w, goal_w: r.goal_w, water_goal: r.water_goal ?? 8, steps_goal: r.steps_goal ?? 8000, share: !!r.share, fasting: !!r.fasting,
+          height: r.height ?? null, sex: r.sex ?? null, birth_year: r.birth_year ?? null, activity: r.activity ?? null, pace: r.pace ?? null, auto_points: !!r.auto_points }
+        : { email, name: "", daily: 23, weekly: 35, start_w: null, goal_w: null, water_goal: 8, steps_goal: 8000, share: false, fasting: false,
+          height: null, sex: null, birth_year: null, activity: null, pace: null, auto_points: false };
     },
     saveProfile(email, p) {
       const cur = this.getProfile(email);
@@ -278,8 +281,12 @@ export function openDb(path, seedFoods = []) {
         share=excluded.share,fasting=excluded.fasting`)
         .run(email, String(p.name || "").slice(0, 40), p.daily, p.weekly, p.start_w ?? null, p.goal_w ?? null, p.water_goal ?? cur.water_goal, p.steps_goal ?? cur.steps_goal,
           (p.share ?? cur.share) ? 1 : 0, (p.fasting ?? cur.fasting) ? 1 : 0);
+      const keep = (k) => (p[k] !== undefined ? p[k] : cur[k]);
+      db.prepare("UPDATE profiles SET height=?, sex=?, birth_year=?, activity=?, pace=?, auto_points=? WHERE email=?")
+        .run(keep("height"), keep("sex"), keep("birth_year"), keep("activity"), keep("pace"), keep("auto_points") ? 1 : 0, email);
       return this.getProfile(email);
     },
+    setDailyBudget(email, daily) { db.prepare("UPDATE profiles SET daily=? WHERE email=?").run(daily, email); },
     weights(email) { return db.prepare("SELECT date, kg FROM weights WHERE email=? ORDER BY date").all(email).map((r) => ({ date: r.date, kg: r.kg })); },
     saveWeight(email, date, kg) { db.prepare("INSERT INTO weights(email,date,kg) VALUES(?,?,?) ON CONFLICT(email,date) DO UPDATE SET kg=excluded.kg").run(email, date, kg); },
     deleteWeight(email, date) { return db.prepare("DELETE FROM weights WHERE email=? AND date=?").run(email, date).changes > 0; },
