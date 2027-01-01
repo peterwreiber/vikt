@@ -12,22 +12,22 @@ test("woman 40, 165 cm, 80 kg: overweight, goal at BMI 24.9, first goal -10 %", 
   assert.equal(p.bmr, 1470); // 800 + 1031.25 − 200 − 161
   assert.equal(p.tdee, 2021);
   assert.equal(p.targetKcal, 1521);
-  assert.equal(p.daily, 32); // 1521*0.8/33 = 36.9 → 37 − 5
+  assert.equal(p.daily, 23); // 1521*0.5/33 = 23.0
   assert.ok(p.losing);
   assert.equal(p.weeksToGoal, Math.ceil((12 * 7700) / (500 * 7)));
 });
 test("sedentary: deficit never goes below BMR", () => {
   const p = plan({ sex: "k", birthYear: 1987, height: 165, weight: 80, activity: "stilla", year: 2027 });
   assert.equal(p.targetKcal, p.bmr);
-  assert.equal(p.daily, 23 + 8); // 1470*0.8/33 = 35.6 → 36 − 5 = 31
+  assert.equal(p.daily, 23); // 1470*0.5/33 = 22.3 → minst 23
 });
 test("man, calm pace, own goal; normal weight keeps weight; kcal floor", () => {
-  const m = plan({ sex: "m", birthYear: 1982, height: 180, weight: 95, activity: "latt", pace: "lugn", goal: 85, year: 2027 });
-  assert.equal(m.bmr, 1855); assert.equal(m.tdee, 2551); assert.equal(m.targetKcal, 2301); assert.equal(m.daily, 51);
+  const m = plan({ sex: "m", birthYear: 1984, height: 180, weight: 98, activity: "latt", pace: "lugn", goal: 88, year: 2027 });
+  assert.equal(m.bmr, 1895); assert.equal(m.tdee, 2606); assert.equal(m.targetKcal, 2356); assert.equal(m.daily, 36);
   const n = plan({ sex: "k", birthYear: 1990, height: 170, weight: 62, year: 2027 });
   assert.equal(n.bmiClass, "normalvikt"); assert.equal(n.suggestedGoal, 62); assert.equal(n.losing, false); assert.equal(n.targetKcal, n.tdee);
   const s = plan({ sex: "k", birthYear: 1950, height: 150, weight: 52, activity: "stilla", goal: 48, year: 2027 });
-  assert.equal(s.targetKcal, 1200); assert.equal(s.daily, 24); // golvet 1200 kcal
+  assert.equal(s.targetKcal, 1200); assert.equal(s.daily, 23); // golvet 1200 kcal
 });
 test("underweight and minors: no deficit", () => {
   const u = plan({ sex: "k", birthYear: 1995, height: 175, weight: 54, goal: 50, year: 2027 });
@@ -49,24 +49,30 @@ async function start() {
 test("API: plan preview, onboarding profile with auto points, recalculated on weigh-in", async () => {
   const { server, call } = await start();
   const pv = await call("/api/plan?sex=k&birth_year=1987&height=165&weight=80&activity=latt&pace=normal");
-  assert.equal(pv.json.daily, 32); assert.equal(pv.json.suggestedGoal, 68);
+  assert.equal(pv.json.daily, 23); assert.equal(pv.json.suggestedGoal, 68);
   assert.equal((await call("/api/plan?height=165&weight=80")).status, 400);
   assert.equal((await call("/api/plan?height=90&weight=80&birth_year=1987")).status, 400);
-  const p = await call("/api/profile", { method: "PUT", body: { name: "A", daily: 99 > 80 ? 30 : 30, weekly: 35, start_w: 80, goal_w: 68, height: 165, sex: "k", birth_year: 1987, activity: "latt", pace: "normal", auto_points: true } });
+  const p = await call("/api/profile", { method: "PUT", body: { name: "A", daily: 30, weekly: 35, start_w: 120, goal_w: 95, height: 180, sex: "m", birth_year: 1980, activity: "latt", pace: "normal", auto_points: true } });
   assert.equal(p.status, 200);
-  assert.equal(p.json.daily, 32); // automatiken skriver över det skickade värdet
-  assert.equal(p.json.height, 165); assert.equal(p.json.auto_points, true);
-  // invägning 76 kg → lägre behov → färre poäng
-  const w = await call("/api/weights", { method: "POST", body: { date: "2027-01-02", kg: 76 } });
-  assert.equal(w.json.daily, 31);
-  assert.equal((await call("/api/me")).json.profile.daily, 31);
+  assert.equal(p.json.daily, 36); // automatiken skriver över det skickade värdet
+  assert.equal(p.json.height, 180); assert.equal(p.json.auto_points, true);
+  // invägning 110 kg → lägre behov → färre poäng
+  const w = await call("/api/weights", { method: "POST", body: { date: "2027-01-02", kg: 110 } });
+  assert.equal(w.json.daily, 34);
+  assert.equal((await call("/api/me")).json.profile.daily, 34);
   // samma vikt igen → ingen ändring
-  assert.equal((await call("/api/weights", { method: "POST", body: { date: "2027-01-02", kg: 76 } })).json.daily, null);
+  assert.equal((await call("/api/weights", { method: "POST", body: { date: "2027-01-02", kg: 110 } })).json.daily, null);
   // automatiken av → manuellt värde gäller
   const off = await call("/api/profile", { method: "PUT", body: { name: "A", daily: 26, weekly: 35, auto_points: false } });
-  assert.equal(off.json.daily, 26); assert.equal(off.json.height, 165); // övriga fält behålls
-  assert.equal((await call("/api/weights", { method: "POST", body: { date: "2027-01-03", kg: 70 } })).json.daily, null);
+  assert.equal(off.json.daily, 26); assert.equal(off.json.height, 180); // övriga fält behålls
+  assert.equal((await call("/api/weights", { method: "POST", body: { date: "2027-01-03", kg: 90 } })).json.daily, null);
   for (const bad of [{ height: 50 }, { sex: "x" }, { activity: "soffa" }, { pace: "turbo" }, { birth_year: 2025 }])
     assert.equal((await call("/api/profile", { method: "PUT", body: { name: "A", daily: 26, weekly: 35, ...bad } })).status, 400);
   server.close();
+});
+
+test("budget shrinks as weight drops and is capped at 45", () => {
+  const at = (kg) => plan({ sex: "m", birthYear: 1980, height: 180, weight: kg, activity: "latt", pace: "normal", goal: 95, year: 2027 }).daily;
+  assert.equal(at(120), 36); assert.equal(at(110), 34); assert.equal(at(100), 32);
+  assert.ok(plan({ sex: "m", birthYear: 1990, height: 195, weight: 160, activity: "aktiv", goal: 100, year: 2027 }).daily <= 45);
 });

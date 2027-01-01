@@ -28,7 +28,9 @@ export function daySummary(used, budget, priorDays, weeklyBudget) {
 
 // ---- Personlig plan: BMI, målvikt och dagspoäng utifrån kropp och mål ----
 // Energibehov: Mifflin–St Jeor × aktivitetsfaktor. Underskott efter takt, aldrig under BMR eller ett golv.
-// Kcal → poäng: ca 20 % av intaget antas vara 0-poängsmat, och veckopotten (35 p ≈ 5 p/dag) dras av.
+// Kcal → poäng: halva energibehovet i poäng lämnar plats för 0-poängsmat, veckopotten och det man inte loggar.
+// Ger budgetar i samma storleksordning som kommersiella poängprogram. Minst 23, högst 45 p.
+export const KCAL_TO_POINTS = 0.5;
 export const ACTIVITY = { stilla: 1.2, latt: 1.375, mattlig: 1.55, aktiv: 1.725 };
 export const PACE = { lugn: 250, normal: 500 };
 const half = (x) => Math.round(x * 2) / 2;
@@ -46,7 +48,7 @@ export function plan({ sex, birthYear, height, weight, activity = "latt", pace =
   const losing = !minor && g < weight - 0.05;
   const floor = Math.max(bmr, sex === "m" ? 1500 : sex === "k" ? 1200 : 1350);
   const targetKcal = losing ? Math.max(floor, tdee - (PACE[pace] || PACE.normal)) : tdee;
-  const daily = Math.min(70, Math.max(23, Math.round((targetKcal * 0.8) / 33) - 5));
+  const daily = Math.min(45, Math.max(23, Math.round((targetKcal * KCAL_TO_POINTS) / 33)));
   const weeksToGoal = losing ? Math.ceil(((weight - g) * 7700) / ((tdee - targetKcal) * 7)) : null;
   return { bmi, bmiClass: bmiClass(bmi), healthy, suggestedGoal, firstGoal, bmr, tdee, targetKcal, daily, weekly: 35, losing, minor, age, weeksToGoal };
 }
