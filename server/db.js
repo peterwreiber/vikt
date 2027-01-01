@@ -25,11 +25,18 @@ export function openDb(path, seedFoods = []) {
     CREATE INDEX IF NOT EXISTS saved_meals_e ON saved_meals(email);
     CREATE TABLE IF NOT EXISTS daily(email TEXT, date TEXT, water INTEGER DEFAULT 0, steps INTEGER, steps_src TEXT, PRIMARY KEY(email, date));
     CREATE TABLE IF NOT EXISTS hook_tokens(hash TEXT PRIMARY KEY, email TEXT UNIQUE, created INTEGER, last_used INTEGER);
+    CREATE TABLE IF NOT EXISTS recipes(food_id INTEGER PRIMARY KEY, email TEXT, items TEXT, portions REAL, total_g REAL);
+    CREATE TABLE IF NOT EXISTS badges(email TEXT, key TEXT, earned INTEGER, PRIMARY KEY(email, key));
+    CREATE TABLE IF NOT EXISTS fasts(id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, start INTEGER, end INTEGER, goal_h REAL);
+    CREATE INDEX IF NOT EXISTS fasts_e ON fasts(email, start);
+    CREATE TABLE IF NOT EXISTS cheers(id INTEGER PRIMARY KEY AUTOINCREMENT, from_email TEXT, to_email TEXT, emoji TEXT, ts INTEGER, seen INTEGER DEFAULT 0);
   `);
   // Kolumner som tillkommit efter 1.0 (SQLite saknar ADD COLUMN IF NOT EXISTS)
   const addCol = (t, c, def) => { if (!db.prepare(`PRAGMA table_info(${t})`).all().some((r) => r.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`); };
   addCol("profiles", "water_goal", "INTEGER");
   addCol("profiles", "steps_goal", "INTEGER");
+  addCol("profiles", "share", "INTEGER DEFAULT 0");
+  addCol("profiles", "fasting", "INTEGER DEFAULT 0");
   // Livsmedelsverkets livsmedel (owner NULL) uppdateras vid varje start
   const up = db.prepare(`INSERT INTO foods(id,name,name_lc,grp,kcal,satfat,sugar,protein,fat,carbs,fiber,zero) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_lc=excluded.name_lc,grp=excluded.grp,kcal=excluded.kcal,satfat=excluded.satfat,
@@ -106,28 +113,35 @@ export function openDb(path, seedFoods = []) {
       const points = calcPoints(f, grams);
       const r = db.prepare("INSERT INTO entries(email,date,meal,food_id,food_name,grams,points,created,kcal) VALUES(?,?,?,?,?,?,?,?,?)")
         .run(email, date, meal, f.id, f.name, grams, points, Date.now(), entryKcal(f, grams));
-      return { id: Number(r.lastInsertRowid), date, meal, foodId: f.id, name: f.name, grams, points, custom: f.custom, portion_name: f.portion_name };
+      return { id: Number(r.lastInsertRowid), date, meal, foodId: f.id, name: f.name, grams, points, kcal: entryKcal(f, grams), custom: f.custom, portion_name: f.portion_name };
+    },
+    // Snabbregistrering: bara namn + poäng (+ ev. kcal), inget livsmedel
+    addQuick(email, { date, meal, name, points, kcal }) {
+      const nm = String(name || "").trim().slice(0, 60) || "Snabbregistrering", p = Math.round(points), k = kcal == null ? null : Math.round(kcal);
+      const r = db.prepare("INSERT INTO entries(email,date,meal,food_id,food_name,grams,points,created,kcal) VALUES(?,?,?,NULL,?,1,?,?,?)").run(email, date, meal, nm, p, Date.now(), k);
+      return { id: Number(r.lastInsertRowid), date, meal, foodId: null, name: nm, grams: 1, points: p, kcal: k, quick: true };
     },
     // Lägger till flera poster i en transaktion (poängen räknas om med dagens näringsvärden)
     addEntries(email, date, meal, items) {
       db.exec("BEGIN");
-      try { const out = items.map((i) => this.addEntry(email, { date, meal, foodId: i.foodId, grams: i.grams })).filter(Boolean); db.exec("COMMIT"); return out; }
+      try { const out = items.map((i) => i.quick ? this.addQuick(email, { date, meal, ...i }) : this.addEntry(email, { date, meal, foodId: i.foodId, grams: i.grams })).filter(Boolean); db.exec("COMMIT"); return out; }
       catch (e) { db.exec("ROLLBACK"); throw e; }
     },
     mealItemsFromDay(email, date, meal) {
-      return db.prepare("SELECT food_id foodId, grams FROM entries WHERE email=? AND date=? AND meal=? ORDER BY created, id").all(email, date, meal);
+      return db.prepare("SELECT food_id, grams, food_name, points, kcal FROM entries WHERE email=? AND date=? AND meal=? ORDER BY created, id").all(email, date, meal)
+        .map((r) => r.food_id == null ? { quick: true, name: r.food_name, points: r.points, kcal: r.kcal } : { foodId: r.food_id, grams: r.grams });
     },
     copyMeal(email, from, to, meal) { return this.addEntries(email, to, meal, this.mealItemsFromDay(email, from, meal)); },
     savedMeals(email) {
       return db.prepare("SELECT * FROM saved_meals WHERE email=? ORDER BY name COLLATE NOCASE, id").all(email).map((r) => {
-        const items = JSON.parse(r.items).map((i) => { const f = getFood(i.foodId, email); return f && { foodId: f.id, name: f.name, grams: i.grams,
-          portion_name: f.portion_name, points: calcPoints(f, i.grams) }; }).filter(Boolean);
+        const items = JSON.parse(r.items).map((i) => { if (i.quick) return { quick: true, name: i.name, points: i.points, kcal: i.kcal ?? null };
+          const f = getFood(i.foodId, email); return f && { foodId: f.id, name: f.name, grams: i.grams, portion_name: f.portion_name, points: calcPoints(f, i.grams) }; }).filter(Boolean);
         return { id: r.id, name: r.name, items, points: items.reduce((a, i) => a + i.points, 0) };
       });
     },
     // items = [{ foodId, grams }]; okända/andras livsmedel hoppas över. null om inget giltigt finns kvar.
     saveMeal(email, name, items) {
-      const ok = items.filter((i) => getFood(Number(i.foodId), email)).map((i) => ({ foodId: Number(i.foodId), grams: i.grams }));
+      const ok = items.filter((i) => i.quick || getFood(Number(i.foodId), email)).map((i) => i.quick ? { quick: true, name: String(i.name).slice(0, 60), points: i.points, kcal: i.kcal ?? null } : { foodId: Number(i.foodId), grams: i.grams });
       if (!ok.length) return null;
       const r = db.prepare("INSERT INTO saved_meals(email,name,items,created) VALUES(?,?,?,?)").run(email, String(name).trim().slice(0, 40), JSON.stringify(ok), Date.now());
       return this.savedMeals(email).find((m) => m.id === Number(r.lastInsertRowid));
@@ -137,9 +151,14 @@ export function openDb(path, seedFoods = []) {
       const m = this.savedMeals(email).find((x) => x.id === id);
       return m ? this.addEntries(email, date, meal, m.items) : null;
     },
-    updateEntry(email, id, { grams, meal }) {
+    updateEntry(email, id, { grams, meal, points, name, kcal }) {
       const e = db.prepare("SELECT * FROM entries WHERE id=? AND email=?").get(id, email); if (!e) return null;
-      const f = getFood(e.food_id, email); if (!f) return null;
+      if (e.food_id == null) {
+        db.prepare("UPDATE entries SET meal=?, points=?, food_name=?, kcal=? WHERE id=?").run(meal, points != null ? Math.round(points) : e.points,
+          name ? String(name).trim().slice(0, 60) : e.food_name, kcal !== undefined ? (kcal == null ? null : Math.round(kcal)) : e.kcal, id);
+        return this.entriesFor(email, e.date, e.date).find((x) => x.id === id);
+      }
+      const f = getFood(e.food_id, email); if (!f || grams == null) return null;
       db.prepare("UPDATE entries SET grams=?, meal=?, points=?, kcal=? WHERE id=?").run(grams, meal, calcPoints(f, grams), entryKcal(f, grams), id);
       return this.entriesFor(email, e.date, e.date).find((x) => x.id === id);
     },
@@ -171,11 +190,75 @@ export function openDb(path, seedFoods = []) {
       db.prepare("UPDATE hook_tokens SET last_used=? WHERE hash=?").run(Date.now(), sha(t));
       return r.email;
     },
+    // ---- recept: sparas som egen mat (näring per 100 g) + ingredienslista
+    saveRecipe(email, { id, name, portions, items }) {
+      const ing = items.map((i) => ({ f: getFood(Number(i.foodId), email), grams: i.grams })).filter((x) => x.f);
+      if (!ing.length) return null;
+      const total = ing.reduce((a, x) => a + x.grams, 0);
+      const sum = (k) => ing.reduce((a, x) => a + (x.f.points != null ? 0 : (x.f[k] || 0) * x.grams / 100), 0);
+      // ingredienser med poäng per portion (egen mat) räknas om till "poäng" via ekvivalent kcal
+      const extraPts = ing.reduce((a, x) => a + (x.f.points != null ? x.f.points * x.grams : 0), 0);
+      const per100 = (v) => Math.round((v / total) * 1000) / 10;
+      const kcal = per100(sum("kcal") + extraPts * 33), nm = String(name).trim().slice(0, 80), zero = ing.every((x) => x.f.zero) ? 1 : 0;
+      const vals = [nm, lc(nm), kcal, per100(sum("satfat")), per100(sum("sugar")), per100(sum("protein")), per100(sum("fat")), per100(sum("carbs")), per100(sum("fiber")), zero, Math.round(total / portions)];
+      let fid = id && db.prepare("SELECT food_id FROM recipes WHERE food_id=? AND email=?").get(id, email)?.food_id;
+      if (fid) db.prepare("UPDATE foods SET name=?,name_lc=?,kcal=?,satfat=?,sugar=?,protein=?,fat=?,carbs=?,fiber=?,zero=?,portion_g=? WHERE id=? AND owner=?").run(...vals, fid, email);
+      else { fid = nextId(); db.prepare(`INSERT INTO foods(name,name_lc,kcal,satfat,sugar,protein,fat,carbs,fiber,zero,portion_g,id,grp,owner,points,portion_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'Recept',?,NULL,NULL)`).run(...vals, fid, email); }
+      db.prepare("INSERT OR REPLACE INTO recipes(food_id,email,items,portions,total_g) VALUES(?,?,?,?,?)").run(fid, email, JSON.stringify(ing.map((x) => ({ foodId: x.f.id, grams: x.grams }))), portions, total);
+      return this.recipes(email).find((r) => r.id === fid);
+    },
+    recipes(email) {
+      return db.prepare("SELECT r.*, f.name FROM recipes r JOIN foods f ON f.id=r.food_id WHERE r.email=? ORDER BY f.name COLLATE NOCASE").all(email).map((r) => {
+        const f = getFood(r.food_id, email);
+        const items = JSON.parse(r.items).map((i) => { const g = getFood(i.foodId, email); return g && { foodId: g.id, name: g.name, grams: i.grams, points: calcPoints(g, i.grams), portion_name: g.portion_name }; }).filter(Boolean);
+        return { id: r.food_id, name: r.name, portions: r.portions, total_g: r.total_g, portion_g: f.portion_g, portionPoints: calcPoints(f, f.portion_g), items, food: f };
+      });
+    },
+    deleteRecipe(email, id) {
+      const ok = db.prepare("DELETE FROM recipes WHERE food_id=? AND email=?").run(id, email).changes > 0;
+      // maten finns kvar (gamla poster pekar på den) men döljs ur sökningen
+      if (ok) db.prepare("UPDATE foods SET grp='Recept (borttaget)', name_lc='' WHERE id=? AND owner=?").run(id, email);
+      return ok;
+    },
+    // ---- sviter och utmärkelser
+    loggedDates(email) { return db.prepare("SELECT DISTINCT date FROM entries WHERE email=? ORDER BY date").all(email).map((r) => r.date); },
+    badgeKeys(email) { return db.prepare("SELECT key, earned FROM badges WHERE email=? ORDER BY earned").all(email); },
+    awardBadges(email, keys) {
+      const have = new Set(this.badgeKeys(email).map((b) => b.key)), now = Date.now(), fresh = keys.filter((k) => !have.has(k));
+      for (const k of fresh) db.prepare("INSERT OR IGNORE INTO badges(email,key,earned) VALUES(?,?,?)").run(email, k, now);
+      return fresh;
+    },
+    // ---- fasta
+    currentFast(email) { return db.prepare("SELECT * FROM fasts WHERE email=? AND end IS NULL ORDER BY start DESC LIMIT 1").get(email) || null; },
+    startFast(email, goal_h, start = Date.now()) {
+      if (this.currentFast(email)) return this.currentFast(email);
+      db.prepare("INSERT INTO fasts(email,start,end,goal_h) VALUES(?,?,NULL,?)").run(email, start, goal_h); return this.currentFast(email);
+    },
+    stopFast(email, end = Date.now()) {
+      const f = this.currentFast(email); if (!f) return null;
+      db.prepare("UPDATE fasts SET end=? WHERE id=?").run(Math.max(end, f.start), f.id); return db.prepare("SELECT * FROM fasts WHERE id=?").get(f.id);
+    },
+    fasts(email, n = 10) { return db.prepare("SELECT * FROM fasts WHERE email=? AND end IS NOT NULL ORDER BY start DESC LIMIT ?").all(email, n); },
+    deleteFast(email, id) { return db.prepare("DELETE FROM fasts WHERE id=? AND email=?").run(id, email).changes > 0; },
+    cheersSent(email) { return db.prepare("SELECT COUNT(*) n FROM cheers WHERE from_email=?").get(email).n; },
+    hasRecipe(email) { return !!db.prepare("SELECT 1 FROM recipes WHERE email=? LIMIT 1").get(email); },
+    // ---- familjen (bara de som själva valt att dela)
+    sharers() { return db.prepare("SELECT email, name FROM profiles WHERE share=1 ORDER BY name COLLATE NOCASE").all(); },
+    cheer(from, to, emoji) {
+      const recent = db.prepare("SELECT COUNT(*) n FROM cheers WHERE from_email=? AND to_email=? AND ts>?").get(from, to, Date.now() - 3600_000).n;
+      if (recent >= 5) return false;
+      db.prepare("INSERT INTO cheers(from_email,to_email,emoji,ts) VALUES(?,?,?,?)").run(from, to, emoji, Date.now()); return true;
+    },
+    unseenCheers(email) {
+      const rows = db.prepare("SELECT c.id, c.emoji, c.ts, COALESCE(NULLIF(p.name,''), 'Någon') name FROM cheers c LEFT JOIN profiles p ON p.email=c.from_email WHERE c.to_email=? AND c.seen=0 ORDER BY c.ts").all(email);
+      if (rows.length) db.prepare("UPDATE cheers SET seen=1 WHERE to_email=? AND seen=0").run(email);
+      return rows.map((r) => ({ emoji: r.emoji, name: r.name, ts: r.ts }));
+    },
     allEntries(email) { return db.prepare("SELECT date, meal, food_name, grams, points, kcal FROM entries WHERE email=? ORDER BY date, created, id").all(email); },
     deleteEntry(email, id) { return db.prepare("DELETE FROM entries WHERE id=? AND email=?").run(id, email).changes > 0; },
     entriesFor(email, from, to) {
       return db.prepare("SELECT e.*, f.portion_name, f.owner FROM entries e LEFT JOIN foods f ON f.id=e.food_id WHERE e.email=? AND e.date BETWEEN ? AND ? ORDER BY e.date, e.created")
-        .all(email, from, to).map((r) => ({ id: r.id, date: r.date, meal: r.meal, foodId: r.food_id, name: r.food_name, grams: r.grams, points: r.points, kcal: r.kcal,
+        .all(email, from, to).map((r) => ({ id: r.id, date: r.date, meal: r.meal, foodId: r.food_id, name: r.food_name, grams: r.grams, points: r.points, kcal: r.kcal, quick: r.food_id == null,
           custom: !!r.owner, portion_name: r.portion_name }));
     },
     recentFoods(email, n = 12) {
@@ -185,14 +268,16 @@ export function openDb(path, seedFoods = []) {
     },
     getProfile(email) {
       const r = db.prepare("SELECT * FROM profiles WHERE email=?").get(email);
-      return r ? { email, name: r.name || "", daily: r.daily, weekly: r.weekly, start_w: r.start_w, goal_w: r.goal_w, water_goal: r.water_goal ?? 8, steps_goal: r.steps_goal ?? 8000 }
-        : { email, name: "", daily: 23, weekly: 35, start_w: null, goal_w: null, water_goal: 8, steps_goal: 8000 };
+      return r ? { email, name: r.name || "", daily: r.daily, weekly: r.weekly, start_w: r.start_w, goal_w: r.goal_w, water_goal: r.water_goal ?? 8, steps_goal: r.steps_goal ?? 8000, share: !!r.share, fasting: !!r.fasting }
+        : { email, name: "", daily: 23, weekly: 35, start_w: null, goal_w: null, water_goal: 8, steps_goal: 8000, share: false, fasting: false };
     },
     saveProfile(email, p) {
       const cur = this.getProfile(email);
-      db.prepare(`INSERT INTO profiles(email,name,daily,weekly,start_w,goal_w,water_goal,steps_goal) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET
-        name=excluded.name,daily=excluded.daily,weekly=excluded.weekly,start_w=excluded.start_w,goal_w=excluded.goal_w,water_goal=excluded.water_goal,steps_goal=excluded.steps_goal`)
-        .run(email, String(p.name || "").slice(0, 40), p.daily, p.weekly, p.start_w ?? null, p.goal_w ?? null, p.water_goal ?? cur.water_goal, p.steps_goal ?? cur.steps_goal);
+      db.prepare(`INSERT INTO profiles(email,name,daily,weekly,start_w,goal_w,water_goal,steps_goal,share,fasting) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET
+        name=excluded.name,daily=excluded.daily,weekly=excluded.weekly,start_w=excluded.start_w,goal_w=excluded.goal_w,water_goal=excluded.water_goal,steps_goal=excluded.steps_goal,
+        share=excluded.share,fasting=excluded.fasting`)
+        .run(email, String(p.name || "").slice(0, 40), p.daily, p.weekly, p.start_w ?? null, p.goal_w ?? null, p.water_goal ?? cur.water_goal, p.steps_goal ?? cur.steps_goal,
+          (p.share ?? cur.share) ? 1 : 0, (p.fasting ?? cur.fasting) ? 1 : 0);
       return this.getProfile(email);
     },
     weights(email) { return db.prepare("SELECT date, kg FROM weights WHERE email=? ORDER BY date").all(email).map((r) => ({ date: r.date, kg: r.kg })); },

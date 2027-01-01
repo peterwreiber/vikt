@@ -38,7 +38,7 @@ test("recent foods and profile defaults and weights", () => {
   db.addEntry("a@x.se", { date: "2027-01-01", meal: "frukost", foodId: 588, grams: 150 });
   assert.equal(db.recentFoods("a@x.se", 5)[0].name, "Äpple m. skal");
   assert.equal(db.recentFoods("a@x.se", 5)[0].lastGrams, 150);
-  assert.deepEqual(db.getProfile("a@x.se"), { email: "a@x.se", name: "", daily: 23, weekly: 35, start_w: null, goal_w: null, water_goal: 8, steps_goal: 8000 });
+  assert.deepEqual(db.getProfile("a@x.se"), { email: "a@x.se", name: "", daily: 23, weekly: 35, start_w: null, goal_w: null, water_goal: 8, steps_goal: 8000, share: false, fasting: false });
   db.saveProfile("a@x.se", { name: "Anna", daily: 26, weekly: 35, start_w: 90, goal_w: 80 });
   assert.equal(db.getProfile("a@x.se").daily, 26);
   db.saveWeight("a@x.se", "2027-01-01", 89.4); db.saveWeight("a@x.se", "2027-01-01", 89.2);

@@ -1,4 +1,5 @@
 import http from "node:http";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { openDb } from "./db.js";
@@ -20,6 +21,33 @@ const todaySE = (now = new Date()) => new Intl.DateTimeFormat("sv-SE", { timeZon
 const loose = (v) => { if (typeof v === "number") return v; const m = String(v ?? "").match(/-?\d+(?:[.,]\d+)?/); return m ? Number(m[0].replace(",", ".")) : null; };
 const csvCell = (v) => { const s = v == null ? "" : String(v); return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 const csv = (rows) => "\uFEFF" + rows.map((r) => r.map(csvCell).join(";")).join("\r\n") + "\r\n";
+export const BADGES = [
+  ["first", "🌱", "Första steget", "Loggade din första mat"],
+  ["streak3", "🔥", "Tre i rad", "Loggade 3 dagar i rad"],
+  ["streak7", "🔥", "En hel vecka", "Loggade 7 dagar i rad"],
+  ["streak14", "🔥", "Två veckor", "Loggade 14 dagar i rad"],
+  ["streak30", "🏆", "En månad", "Loggade 30 dagar i rad"],
+  ["streak100", "👑", "Hundra dagar", "Loggade 100 dagar i rad"],
+  ["week", "🏅", "Veckan höll", "En hel vecka där veckopotten räckte (minst 5 dagar loggade)"],
+  ["kg1", "⚖️", "Första kilot", "1 kg ner från startvikten"],
+  ["kg5", "💪", "Fem kilo", "5 kg ner från startvikten"],
+  ["kg10", "🌟", "Tio kilo", "10 kg ner från startvikten"],
+  ["steps10k", "👟", "10 000 steg", "En dag med minst 10 000 steg"],
+  ["water7", "💧", "Vattenvecka", "Nådde vattenmålet 7 dagar i rad"],
+  ["recipe", "🍲", "Kocken", "Skapade ditt första recept"],
+  ["fast16", "⏳", "16 timmar", "Fastade minst 16 timmar"],
+  ["cheer", "👏", "Peppare", "Peppade någon i familjen"],
+];
+const CHEERS = ["👏", "💪", "🔥", "❤️", "🎉"];
+const memberId = (email) => crypto.createHash("sha256").update("vikt-familj:" + email).digest("hex").slice(0, 12);
+// längsta och nuvarande svit (i dagar) ur sorterade datum; nuvarande räknas från idag eller igår
+function streaks(dates, today) {
+  let longest = 0, run = 0, prev = null;
+  for (const d of dates) { run = prev && addDays(prev, 1) === d ? run + 1 : 1; longest = Math.max(longest, run); prev = d; }
+  const set = new Set(dates); let cur = 0, d = set.has(today) ? today : addDays(today, -1);
+  while (set.has(d)) { cur++; d = addDays(d, -1); }
+  return { current: cur, longest, today: set.has(today) };
+}
 const num = (v, min, max) => { const n = typeof v === "number" ? v : Number(v); return Number.isFinite(n) && n >= min && n <= max ? n : null; };
 
 export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = null, plateLimit = 30, now = () => new Date() }) {
@@ -58,6 +86,43 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
       avgWater: days.some((d) => d.water) ? Math.round((days.reduce((a, d) => a + d.water, 0) / 7) * 10) / 10 : null, water_goal: prof.water_goal, steps_goal: prof.steps_goal };
   }
 
+  function achievements(email, award = true) {
+    const prof = db.getProfile(email), dates = db.loggedDates(email), s = streaks(dates, todaySE(now()));
+    const keys = [];
+    if (dates.length) keys.push("first");
+    for (const n of [3, 7, 14, 30, 100]) if (s.longest >= n) keys.push("streak" + n);
+    const curWs = weekStart(todaySE(now()));
+    const weeks = [...new Set(dates.map((d) => weekStart(d)))].filter((w) => w < curWs);
+    if (weeks.some((w) => { const x = weekSummary(email, w); return x.daysLogged >= 5 && x.weeklyOver === 0; })) keys.push("week");
+    const ws = db.weights(email), start = prof.start_w ?? ws[0]?.kg;
+    if (start && ws.length) { const lost = start - Math.min(...ws.map((w) => w.kg)); for (const n of [1, 5, 10]) if (lost >= n - 1e-9) keys.push("kg" + n); }
+    const dl = db.dailyRange(email, "0000-01-01", "9999-12-31");
+    if (dl.some((d) => d.steps >= 10000)) keys.push("steps10k");
+    const wd = dl.filter((d) => d.water >= prof.water_goal).map((d) => d.date);
+    if (streaks(wd, "0000-01-01").longest >= 7) keys.push("water7");
+    if (db.hasRecipe(email)) keys.push("recipe");
+    if (db.fasts(email, 500).some((f) => f.end - f.start >= 16 * 3600_000)) keys.push("fast16");
+    if (db.cheersSent(email)) keys.push("cheer");
+    const fresh = award ? db.awardBadges(email, keys) : [];
+    const earned = new Map(db.badgeKeys(email).map((b) => [b.key, b.earned]));
+    const show = ([key, emoji, title, desc]) => ({ key, emoji, title, desc, earned: earned.get(key) ?? null });
+    return { streak: s.current, longest: s.longest, loggedToday: s.today, badges: BADGES.map(show), fresh: BADGES.filter((b) => fresh.includes(b[0])).map(show) };
+  }
+
+  function fastState(email) {
+    const c = db.currentFast(email), t = now().getTime();
+    return { now: t, current: c && { id: c.id, start: c.start, goal_h: c.goal_h, hours: Math.round(((t - c.start) / 3600_000) * 10) / 10 },
+      history: db.fasts(email, 7).map((f) => ({ id: f.id, start: f.start, end: f.end, goal_h: f.goal_h, hours: Math.round(((f.end - f.start) / 3600_000) * 10) / 10, reached: f.end - f.start >= f.goal_h * 3600_000 })) };
+  }
+
+  function family(email) {
+    const me = db.getProfile(email);
+    if (!me.share) return { enabled: false, members: [], cheers: CHEERS };
+    const members = db.sharers().map((p) => { const a = achievements(p.email, false);
+      return { id: memberId(p.email), name: p.name || "Någon", me: p.email === email, streak: a.streak, loggedToday: a.loggedToday, badges: a.badges.filter((b) => b.earned).length }; });
+    return { enabled: true, members, cheers: CHEERS };
+  }
+
   // Svar till Genvägar: dagens läge + ev. påminnelse
   function hookToday(email) {
     const date = todaySE(now()), d = day(email, date), kcal = d.entries.reduce((a, e) => a + (e.kcal || 0), 0);
@@ -91,6 +156,45 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
 
   async function api(req, res, email, p) {
     const m = req.method;
+    if (p === "/api/extras" && m === "GET") {
+      const a = achievements(email), prof = db.getProfile(email);
+      return send(res, 200, { streak: a.streak, loggedToday: a.loggedToday, fresh: a.fresh, cheers: db.unseenCheers(email), fast: prof.fasting ? fastState(email) : null });
+    }
+    if (p === "/api/achievements" && m === "GET") return send(res, 200, achievements(email));
+    if (p === "/api/quick" && m === "POST") {
+      const b = await body(req), pts = num(b.points, 0, 200), kcal = b.kcal === "" || b.kcal == null ? null : num(b.kcal, 0, 10000);
+      if (!DATE.test(b.date || "") || !MEALS.has(b.meal) || pts == null || (b.kcal != null && b.kcal !== "" && kcal == null)) return send(res, 400, { error: "invalid" });
+      return send(res, 201, db.addQuick(email, { date: b.date, meal: b.meal, name: b.name, points: pts, kcal }));
+    }
+    if (p === "/api/recipes" && m === "GET") return send(res, 200, db.recipes(email));
+    let rm = p.match(/^\/api\/recipes(?:\/(\d+))?$/);
+    if (rm && (m === "POST" || (m === "PUT" && rm[1]))) {
+      const b = await body(req, 30000), name = String(b.name || "").trim(), portions = num(b.portions, 1, 100);
+      if (!name || portions == null || !Array.isArray(b.items) || !b.items.length || b.items.length > 40) return send(res, 400, { error: "invalid" });
+      const items = b.items.map((i) => ({ foodId: Number(i.foodId), grams: num(i.grams, 0.01, 10000) }));
+      if (items.some((i) => i.grams == null)) return send(res, 400, { error: "grams" });
+      const r = db.saveRecipe(email, { id: rm[1] ? Number(rm[1]) : null, name, portions, items });
+      if (!r) return send(res, 400, { error: "food" });
+      if (rm[1] && r.id !== Number(rm[1])) return send(res, 404, { error: "not_found" });
+      return send(res, rm[1] ? 200 : 201, r);
+    }
+    if (rm && rm[1] && m === "DELETE") return db.deleteRecipe(email, Number(rm[1])) ? send(res, 200, { ok: true }) : send(res, 404, { error: "not_found" });
+    if (p === "/api/fast" && m === "GET") return send(res, 200, fastState(email));
+    if (p === "/api/fast/start" && m === "POST") {
+      const b = await body(req), g = num(b.goal_h ?? 16, 1, 72); if (g == null) return send(res, 400, { error: "goal" });
+      const hoursAgo = b.hoursAgo == null ? 0 : num(b.hoursAgo, 0, 24); if (hoursAgo == null) return send(res, 400, { error: "start" });
+      db.startFast(email, g, now().getTime() - hoursAgo * 3600_000); return send(res, 200, fastState(email));
+    }
+    if (p === "/api/fast/stop" && m === "POST") { db.stopFast(email, now().getTime()); return send(res, 200, fastState(email)); }
+    if ((rm = p.match(/^\/api\/fast\/(\d+)$/)) && m === "DELETE") return db.deleteFast(email, Number(rm[1])) ? send(res, 200, fastState(email)) : send(res, 404, { error: "not_found" });
+    if (p === "/api/family" && m === "GET") return send(res, 200, family(email));
+    if (p === "/api/family/cheer" && m === "POST") {
+      const b = await body(req);
+      if (!db.getProfile(email).share) return send(res, 403, { error: "not_sharing" });
+      const to = db.sharers().find((s) => memberId(s.email) === b.to);
+      if (!to || to.email === email || !CHEERS.includes(b.emoji)) return send(res, 400, { error: "invalid" });
+      return db.cheer(email, to.email, b.emoji) ? send(res, 201, { ok: true }) : send(res, 429, { error: "limit" });
+    }
     if (p === "/api/me" && m === "GET") return send(res, 200, { email, profile: db.getProfile(email), features: { photo: !!plate } });
     if (p === "/api/plate" && m === "POST") {
       if (!plate) return send(res, 404, { error: "not_enabled" });
@@ -126,8 +230,9 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
       const opt = (v, min, max) => (v === null || v === "" || v === undefined ? undefined : num(v, min, max));
       const water_goal = opt(b.water_goal, 1, 30), steps_goal = opt(b.steps_goal, 500, 100000);
       if (water_goal === null || steps_goal === null) return send(res, 400, { error: "goals" });
+      const flag = (v) => (v === undefined ? undefined : !!v);
       return send(res, 200, db.saveProfile(email, { name: b.name, daily: Math.round(daily), weekly: Math.round(weekly), start_w: w(b.start_w), goal_w: w(b.goal_w),
-        water_goal: water_goal && Math.round(water_goal), steps_goal: steps_goal && Math.round(steps_goal) }));
+        water_goal: water_goal && Math.round(water_goal), steps_goal: steps_goal && Math.round(steps_goal), share: flag(b.share), fasting: flag(b.fasting) }));
     }
     if (p === "/api/foods" && m === "GET") return send(res, 200, db.searchFoods(new URL(req.url, "http://x").searchParams.get("q") || "", email));
     if (p === "/api/recent" && m === "GET") return send(res, 200, db.recentFoods(email, 12));
@@ -154,9 +259,11 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
       return e ? send(res, 201, e) : send(res, 400, { error: "food" });
     }
     if ((mm = p.match(/^\/api\/entries\/(\d+)$/)) && m === "PUT") {
-      const b = await body(req), grams = num(b.grams, 0.01, 5000);
-      if (grams == null || !MEALS.has(b.meal)) return send(res, 400, { error: "invalid" });
-      const e = db.updateEntry(email, Number(mm[1]), { grams, meal: b.meal });
+      const b = await body(req), quick = b.points !== undefined;
+      const grams = quick ? 1 : num(b.grams, 0.01, 5000), pts = quick ? num(b.points, 0, 200) : null;
+      const kcal = !quick || b.kcal === undefined ? undefined : b.kcal === "" || b.kcal === null ? null : num(b.kcal, 0, 10000);
+      if (grams == null || !MEALS.has(b.meal) || (quick && (pts == null || kcal === null && b.kcal !== "" && b.kcal !== null))) return send(res, 400, { error: "invalid" });
+      const e = db.updateEntry(email, Number(mm[1]), quick ? { meal: b.meal, points: pts, name: b.name, kcal } : { grams, meal: b.meal });
       return e ? send(res, 200, e) : send(res, 404, { error: "not_found" });
     }
     if ((mm = p.match(/^\/api\/food\/(\d+)$/)) && m === "GET") { const f = db.getFood(Number(mm[1]), email); return f ? send(res, 200, f) : send(res, 404, { error: "not_found" }); }

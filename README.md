@@ -16,6 +16,11 @@ En enkel poäng- och viktdagbok för hela familjen, som du kör själv – utan 
 - **Ändra en post** (mängd eller måltid) direkt från dagen.
 - **Export** till CSV (matdagbok och per dag).
 - **Apple Hälsa och kvällspåminnelse** via iOS Genvägar: varje person skapar en egen nyckel under Profil. Genvägen skickar vikt och steg till appen, loggar dagens kalorier som "Energi i kosten" i Hälsa och visar en notis om inget är loggat. Instruktioner finns i appen.
+- **Recept**: bygg en rätt av flera livsmedel, ange antal portioner och logga en portion. Näringen räknas om per 100 g.
+- **Snabbregistrering**: bara namn och poäng (och ev. kcal) när du inte orkar söka.
+- **Sviter och utmärkelser**: dagar i rad med loggad mat och 15 utmärkelser (sviter, viktmål, steg, vatten, recept, fasta).
+- **Fastetimer** för periodisk fasta (12:12–20:4), påslagen under Profil.
+- **Familjeläge** (frivilligt): de som valt att dela ser varandras namn, svit och antal utmärkelser – aldrig mat eller vikt – och kan peppa varandra.
 - Flera personer: var och en ser bara sin egen data.
 
 ## Teknik

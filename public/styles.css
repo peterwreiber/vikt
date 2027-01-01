@@ -267,3 +267,30 @@ label { display: block; font-size: .8rem; font-weight: 700; color: var(--muted);
 .howto li { margin: 8px 0; font-size: .92rem; }
 .dl-btn { display: flex; align-items: center; justify-content: center; gap: 6px; text-decoration: none; font-size: .92rem; }
 .dl-btn svg { width: 18px; height: 18px; }
+
+/* 1.5.0: snabb, recept, svit, fasta, familj, utmärkelser */
+.streak { display: inline-block; margin-left: 6px; padding: 1px 9px; border-radius: 99px; background: var(--warnsoft); color: var(--warn); font-weight: 800; font-size: .85rem; }
+.qrow { display: flex; gap: 8px; margin: 10px 0 2px; }
+.qrow .chip { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.qrow svg { width: 16px; height: 16px; }
+.gin { width: 76px; padding: 8px 10px; text-align: right; }
+.ring-list li { gap: 8px; }
+.rsum { margin-top: 12px; padding: 10px 12px; background: var(--accsoft); border-radius: 12px; font-size: .9rem; }
+.rsum:empty { display: none; }
+.fast .fastbig { font-size: 2rem; font-weight: 800; margin: 10px 0 8px; font-variant-numeric: tabular-nums; }
+.fbar { height: 10px; border-radius: 99px; background: var(--bg2); overflow: hidden; }
+.fbar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #f0a35e, #e86f4c); }
+.fast .chips { margin-top: 12px; }
+.fam li { gap: 10px; }
+.cheers { display: flex; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.cheers button { flex: 1; font-size: 1.8rem; padding: 12px 0; border-radius: 16px; border: 1.5px solid var(--line); background: var(--card); }
+.toggle { display: flex; gap: 12px; align-items: flex-start; margin-top: 16px; cursor: pointer; }
+.toggle input { width: 22px; height: 22px; margin-top: 2px; accent-color: var(--acc); flex: 0 0 22px; }
+.toggle span { display: grid; gap: 2px; }
+.toggle small { color: var(--muted); font-weight: 500; }
+.badges { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+.badge { display: grid; justify-items: center; text-align: center; gap: 2px; padding: 10px 6px; border-radius: 14px; background: var(--bg2); opacity: .45; filter: grayscale(1); }
+.badge.on { opacity: 1; filter: none; background: var(--accsoft); }
+.badge span { font-size: 1.6rem; }
+.badge b { font-size: .8rem; }
+.badge small { font-size: .68rem; color: var(--muted); line-height: 1.25; }
