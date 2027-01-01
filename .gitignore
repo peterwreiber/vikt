@@ -1,0 +1,5 @@
+node_modules/
+*.db*
+# privat: driftanteckningar och planering
+DRIFT.md
+docs/

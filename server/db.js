@@ -1,0 +1,167 @@
+import { DatabaseSync } from "node:sqlite";
+import { calcPoints, isZeroFood } from "./points.js";
+
+// Vardagsord som heter annat i Livsmedelsverkets databas
+const ALIASES = { "knäckebröd": "hårt bröd", "knäcke": "hårt bröd", "hårdbröd": "hårt bröd", "mjölk": "mjölk", "kaffe": "kaffe", "läsk": "läsk" };
+const lc = (s) => (s || "").toLocaleLowerCase("sv-SE");
+
+export function openDb(path, seedFoods = []) {
+  const db = new DatabaseSync(path);
+  db.exec(`
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS foods(id INTEGER PRIMARY KEY, name TEXT, name_lc TEXT, grp TEXT, kcal REAL, satfat REAL, sugar REAL, protein REAL,
+      fat REAL, carbs REAL, fiber REAL, zero INTEGER DEFAULT 0, owner TEXT, points REAL, portion_g REAL, portion_name TEXT);
+    CREATE INDEX IF NOT EXISTS foods_owner ON foods(owner);
+    CREATE TABLE IF NOT EXISTS profiles(email TEXT PRIMARY KEY, name TEXT, daily INTEGER, weekly INTEGER, start_w REAL, goal_w REAL);
+    CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, date TEXT, meal TEXT, food_id INTEGER, food_name TEXT,
+      grams REAL, points INTEGER, created INTEGER);
+    CREATE INDEX IF NOT EXISTS entries_ud ON entries(email, date);
+    CREATE TABLE IF NOT EXISTS barcodes(code TEXT, owner TEXT, food_id INTEGER, PRIMARY KEY(code, owner));
+    CREATE TABLE IF NOT EXISTS weights(email TEXT, date TEXT, kg REAL, PRIMARY KEY(email, date));
+    CREATE TABLE IF NOT EXISTS plate_log(email TEXT, ts INTEGER);
+    CREATE INDEX IF NOT EXISTS plate_log_e ON plate_log(email, ts);
+    CREATE TABLE IF NOT EXISTS saved_meals(id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, name TEXT, items TEXT, created INTEGER);
+    CREATE INDEX IF NOT EXISTS saved_meals_e ON saved_meals(email);
+  `);
+  // Livsmedelsverkets livsmedel (owner NULL) uppdateras vid varje start
+  const up = db.prepare(`INSERT INTO foods(id,name,name_lc,grp,kcal,satfat,sugar,protein,fat,carbs,fiber,zero) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_lc=excluded.name_lc,grp=excluded.grp,kcal=excluded.kcal,satfat=excluded.satfat,
+    sugar=excluded.sugar,protein=excluded.protein,fat=excluded.fat,carbs=excluded.carbs,fiber=excluded.fiber,zero=excluded.zero WHERE owner IS NULL`);
+  db.exec("BEGIN");
+  for (const f of seedFoods) up.run(f.id, f.name.trim(), lc(f.name.trim()), f.group || "", f.kcal || 0, f.satfat || 0, f.sugar || 0, f.protein || 0,
+    f.fat || 0, f.carbs || 0, f.fiber || 0, isZeroFood(f.name, f.group) ? 1 : 0);
+  db.exec("COMMIT");
+
+  const toFood = (r) => r && ({ id: r.id, name: r.name, group: r.grp, kcal: r.kcal, satfat: r.satfat, sugar: r.sugar, protein: r.protein,
+    fat: r.fat, carbs: r.carbs, fiber: r.fiber, zero: !!r.zero, custom: !!r.owner, points: r.points, portion_g: r.portion_g, portion_name: r.portion_name });
+  const nextId = () => Math.max(999999, db.prepare("SELECT MAX(id) m FROM foods").get().m || 0) + 1;
+  const getFood = (id, email) => toFood(db.prepare("SELECT * FROM foods WHERE id=? AND (owner IS NULL OR owner=?)").get(id, email));
+
+  return {
+    raw: db,
+    getFood,
+    searchFoods(q, email, limit = 40) {
+      const s = lc(q).trim().replace(/\s+/g, " "); if (!s) return [];
+      const alt = Object.entries(ALIASES).find(([k]) => s.startsWith(k))?.[1] || s;
+      const rows = db.prepare(`SELECT * FROM foods WHERE (owner IS NULL OR owner=?) AND (instr(name_lc, ?) > 0 OR instr(name_lc, ?) > 0)
+        ORDER BY (owner IS NOT NULL) DESC, (name_lc = ?) DESC, (substr(name_lc,1,length(?)+1) = ? || ' ') DESC, (substr(name_lc,1,length(?))=?) DESC,
+        (instr(name_lc, ' ' || ?) > 0) DESC, length(name) LIMIT ?`).all(email, s, alt, s, s, s, s, s, s, limit);
+      return rows.map(toFood);
+    },
+    // För foto-analysen: alla ord ska finnas i namnet (i valfri ordning); hittas inget släpps ett ord i taget från slutet,
+    // sedan provas varje ord för sig (längst först, även avkortat).
+    // Returnerar { foods, exact } där exact = alla sökord hittades.
+    matchFoods(q, email, limit = 5) {
+      const words = lc(q).replace(/[^\p{L}\d ]/gu, " ").split(/\s+/).filter((w) => w.length >= 3).slice(0, 4);
+      const run = (ws) => {
+        if (!ws.length) return [];
+        const cond = ws.map(() => "instr(' ' || name_lc, ' ' || ?) > 0").join(" AND ");
+        return db.prepare(`SELECT * FROM foods WHERE (owner IS NULL OR owner=?) AND ${cond}
+          ORDER BY (substr(name_lc,1,length(?))=?) DESC, length(name) LIMIT ?`).all(email, ...ws, ws[0], ws[0], limit).map(toFood);
+      };
+      for (let n = words.length; n >= 1; n--) { const r = run(words.slice(0, n)); if (r.length) return { foods: r, exact: n === words.length && words.some((w) => lc(r[0].name).startsWith(w)) }; }
+      for (const w of [...words].sort((a, b) => b.length - a.length)) {
+        for (const stem of [w.length > 6 ? w.slice(0, -2) : null, w.length > 8 ? w.slice(0, 6) : null].filter(Boolean)) {
+          const r = run([stem]); if (r.length) return { foods: r, exact: false };
+        }
+      }
+      return { foods: [], exact: false };
+    },
+    addCustomFood(email, f) {
+      const id = nextId();
+      const name = String(f.name || "").trim().slice(0, 80);
+      db.prepare(`INSERT INTO foods(id,name,name_lc,grp,kcal,satfat,sugar,protein,fat,carbs,fiber,zero,owner,points,portion_g,portion_name)
+        VALUES(?,?,?,?,?,?,?,?,0,0,0,?,?,?,?,?)`).run(id, name, lc(name), "Egen", Number(f.kcal) || 0, Number(f.satfat) || 0, Number(f.sugar) || 0,
+        Number(f.protein) || 0, f.zero ? 1 : 0, email, f.points != null && f.points !== "" ? Number(f.points) : null, Number(f.portion_g) || null, f.portion_name || null);
+      if (/^\d{8,14}$/.test(String(f.barcode || ""))) db.prepare("INSERT OR REPLACE INTO barcodes(code,owner,food_id) VALUES(?,?,?)").run(String(f.barcode), email, id);
+      return getFood(id, email);
+    },
+    findBarcode(code, email) {
+      const r = db.prepare("SELECT food_id FROM barcodes WHERE code=? AND owner IN (?, '') ORDER BY owner='' LIMIT 1").get(code, email);
+      return r ? getFood(r.food_id, email) : null;
+    },
+    addBarcodeFood(code, f) {
+      const id = nextId(), name = String(f.name).slice(0, 100);
+      db.prepare(`INSERT INTO foods(id,name,name_lc,grp,kcal,satfat,sugar,protein,fat,carbs,fiber,zero,owner,points,portion_g,portion_name)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,0,NULL,NULL,?,NULL)`).run(id, name, lc(name), "Streckkod", f.kcal, f.satfat, f.sugar, f.protein, f.fat, f.carbs, f.fiber, f.portion_g);
+      db.prepare("INSERT OR REPLACE INTO barcodes(code,owner,food_id) VALUES(?,'',?)").run(code, id);
+      return getFood(id, "");
+    },
+    addEntry(email, { date, meal, foodId, grams }) {
+      const f = getFood(foodId, email); if (!f) return null;
+      const points = calcPoints(f, grams);
+      const r = db.prepare("INSERT INTO entries(email,date,meal,food_id,food_name,grams,points,created) VALUES(?,?,?,?,?,?,?,?)")
+        .run(email, date, meal, f.id, f.name, grams, points, Date.now());
+      return { id: Number(r.lastInsertRowid), date, meal, foodId: f.id, name: f.name, grams, points, custom: f.custom, portion_name: f.portion_name };
+    },
+    // Lägger till flera poster i en transaktion (poängen räknas om med dagens näringsvärden)
+    addEntries(email, date, meal, items) {
+      db.exec("BEGIN");
+      try { const out = items.map((i) => this.addEntry(email, { date, meal, foodId: i.foodId, grams: i.grams })).filter(Boolean); db.exec("COMMIT"); return out; }
+      catch (e) { db.exec("ROLLBACK"); throw e; }
+    },
+    mealItemsFromDay(email, date, meal) {
+      return db.prepare("SELECT food_id foodId, grams FROM entries WHERE email=? AND date=? AND meal=? ORDER BY created, id").all(email, date, meal);
+    },
+    copyMeal(email, from, to, meal) { return this.addEntries(email, to, meal, this.mealItemsFromDay(email, from, meal)); },
+    savedMeals(email) {
+      return db.prepare("SELECT * FROM saved_meals WHERE email=? ORDER BY name COLLATE NOCASE, id").all(email).map((r) => {
+        const items = JSON.parse(r.items).map((i) => { const f = getFood(i.foodId, email); return f && { foodId: f.id, name: f.name, grams: i.grams,
+          portion_name: f.portion_name, points: calcPoints(f, i.grams) }; }).filter(Boolean);
+        return { id: r.id, name: r.name, items, points: items.reduce((a, i) => a + i.points, 0) };
+      });
+    },
+    // items = [{ foodId, grams }]; okända/andras livsmedel hoppas över. null om inget giltigt finns kvar.
+    saveMeal(email, name, items) {
+      const ok = items.filter((i) => getFood(Number(i.foodId), email)).map((i) => ({ foodId: Number(i.foodId), grams: i.grams }));
+      if (!ok.length) return null;
+      const r = db.prepare("INSERT INTO saved_meals(email,name,items,created) VALUES(?,?,?,?)").run(email, String(name).trim().slice(0, 40), JSON.stringify(ok), Date.now());
+      return this.savedMeals(email).find((m) => m.id === Number(r.lastInsertRowid));
+    },
+    deleteSavedMeal(email, id) { return db.prepare("DELETE FROM saved_meals WHERE id=? AND email=?").run(id, email).changes > 0; },
+    addSavedMeal(email, id, date, meal) {
+      const m = this.savedMeals(email).find((x) => x.id === id);
+      return m ? this.addEntries(email, date, meal, m.items) : null;
+    },
+    deleteEntry(email, id) { return db.prepare("DELETE FROM entries WHERE id=? AND email=?").run(id, email).changes > 0; },
+    entriesFor(email, from, to) {
+      return db.prepare("SELECT e.*, f.portion_name, f.owner FROM entries e LEFT JOIN foods f ON f.id=e.food_id WHERE e.email=? AND e.date BETWEEN ? AND ? ORDER BY e.date, e.created")
+        .all(email, from, to).map((r) => ({ id: r.id, date: r.date, meal: r.meal, foodId: r.food_id, name: r.food_name, grams: r.grams, points: r.points,
+          custom: !!r.owner, portion_name: r.portion_name }));
+    },
+    recentFoods(email, n = 12) {
+      return db.prepare(`SELECT food_id, COUNT(*) c, MAX(created) last, (SELECT grams FROM entries x WHERE x.email=e.email AND x.food_id=e.food_id ORDER BY created DESC LIMIT 1) g
+        FROM entries e WHERE email=? GROUP BY food_id ORDER BY c DESC, last DESC LIMIT ?`).all(email, n)
+        .map((r) => { const f = getFood(r.food_id, email); return f && { ...f, lastGrams: r.g }; }).filter(Boolean);
+    },
+    getProfile(email) {
+      const r = db.prepare("SELECT * FROM profiles WHERE email=?").get(email);
+      return r ? { email, name: r.name || "", daily: r.daily, weekly: r.weekly, start_w: r.start_w, goal_w: r.goal_w }
+        : { email, name: "", daily: 23, weekly: 35, start_w: null, goal_w: null };
+    },
+    saveProfile(email, p) {
+      db.prepare(`INSERT INTO profiles(email,name,daily,weekly,start_w,goal_w) VALUES(?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET
+        name=excluded.name,daily=excluded.daily,weekly=excluded.weekly,start_w=excluded.start_w,goal_w=excluded.goal_w`)
+        .run(email, String(p.name || "").slice(0, 40), p.daily, p.weekly, p.start_w ?? null, p.goal_w ?? null);
+      return this.getProfile(email);
+    },
+    weights(email) { return db.prepare("SELECT date, kg FROM weights WHERE email=? ORDER BY date").all(email).map((r) => ({ date: r.date, kg: r.kg })); },
+    saveWeight(email, date, kg) { db.prepare("INSERT INTO weights(email,date,kg) VALUES(?,?,?) ON CONFLICT(email,date) DO UPDATE SET kg=excluded.kg").run(email, date, kg); },
+    deleteWeight(email, date) { return db.prepare("DELETE FROM weights WHERE email=? AND date=?").run(email, date).changes > 0; },
+    platesSince(email, ts) { return db.prepare("SELECT COUNT(*) n FROM plate_log WHERE email=? AND ts>=?").get(email, ts).n; },
+    logPlate(email) { db.prepare("INSERT INTO plate_log(email,ts) VALUES(?,?)").run(email, Date.now()); },
+    // AI-uppskattat livsmedel från ett foto: egen mat i gruppen "Foto", återanvänds om samma namn och näring redan finns
+    addPhotoFood(email, f) {
+      const name = String(f.name || "").trim().slice(0, 80) || "Okänt";
+      const v = (x, max) => Math.min(max, Math.max(0, Math.round((Number(x) || 0) * 10) / 10));
+      const kcal = v(f.kcal, 900), satfat = v(f.satfat, 100), sugar = v(f.sugar, 100), protein = v(f.protein, 100);
+      const have = db.prepare("SELECT id FROM foods WHERE owner=? AND grp='Foto' AND name_lc=? AND kcal=? AND satfat=? AND sugar=? AND protein=?")
+        .get(email, lc(name), kcal, satfat, sugar, protein);
+      if (have) return getFood(have.id, email);
+      const id = nextId();
+      db.prepare(`INSERT INTO foods(id,name,name_lc,grp,kcal,satfat,sugar,protein,fat,carbs,fiber,zero,owner,points,portion_g,portion_name)
+        VALUES(?,?,?,'Foto',?,?,?,?,0,0,0,0,?,NULL,NULL,NULL)`).run(id, name, lc(name), kcal, satfat, sugar, protein, email);
+      return getFood(id, email);
+    },
+  };
+}

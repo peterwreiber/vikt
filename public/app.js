@@ -1,0 +1,507 @@
+// Vikt – klient. Ingen byggsteg, bara moduler.
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (n, d = 1) => Number(n).toLocaleString("sv-SE", { maximumFractionDigits: d, minimumFractionDigits: 0 });
+const ICON = {
+  x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  left: '<svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>',
+  right: '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+  barcode: '<svg viewBox="0 0 24 24"><path d="M4 7V5h3M17 5h3v2M20 17v2h-3M7 19H4v-2M8 9v6M11 9v6M14 9v6M17 9v6"/></svg>',
+  camera: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+  repeat: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5.3M20 4v4h-4M20 12a8 8 0 0 1-14 5.3M4 20v-4h4"/></svg>',
+  star: '<svg viewBox="0 0 24 24"><path d="m12 4 2.4 5 5.4.6-4 3.7 1.1 5.4L12 16l-4.9 2.7 1.1-5.4-4-3.7 5.4-.6z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
+};
+const MEALS = [["frukost", "Frukost", "☀️"], ["lunch", "Lunch", "🥗"], ["middag", "Middag", "🍽️"], ["mellanmal", "Mellanmål", "🍎"]];
+const mealName = (k) => (MEALS.find((m) => m[0] === k) || [, k])[1];
+
+const today = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const addDays = (d, n) => { const x = new Date(d + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const dayLabel = (d) => {
+  const t = today();
+  if (d === t) return "Idag"; if (d === addDays(t, -1)) return "Igår";
+  return new Date(d + "T12:00:00").toLocaleDateString("sv-SE", { weekday: "short", day: "numeric", month: "short" });
+};
+const defaultMeal = () => { const h = new Date().getHours(); return h < 10 ? "frukost" : h < 14 ? "lunch" : h < 17 ? "mellanmal" : h < 21 ? "middag" : "mellanmal"; };
+
+async function api(path, opt = {}) {
+  const r = await fetch("api/" + path, { ...opt, headers: { "content-type": "application/json" }, body: opt.body && JSON.stringify(opt.body) });
+  if (r.status === 401) { location.reload(); throw new Error("401"); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+  return r.json();
+}
+
+const TH = new URLSearchParams(location.search).get("theme"); if (TH === "dark" || TH === "light") document.documentElement.dataset.theme = TH;
+const S = { tab: "idag", date: today(), me: null, day: null, weights: null };
+const app = $("#app");
+
+function toast(msg, action) {
+  const t = $("#toast");
+  t.innerHTML = esc(msg) + (action ? ` <button>${esc(action.label)}</button>` : "");
+  if (action) t.querySelector("button").onclick = () => { t.classList.remove("show"); action.run(); };
+  t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), action ? 5000 : 2200);
+}
+
+/* ---------------- IDAG ---------------- */
+async function loadDay() { S.day = await api("day/" + S.date); }
+
+function ring(left, budget) {
+  const used = budget - left, C = 2 * Math.PI * 62, frac = Math.min(1, Math.max(0, used / budget));
+  const over = left < 0;
+  return `<div class="ring ${over ? "over" : ""}">
+    <svg viewBox="0 0 150 150"><defs><linearGradient id="ringgrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--acc2)"/><stop offset="1" stop-color="var(--acc)"/></linearGradient></defs>
+      <circle class="bgc" cx="75" cy="75" r="62"/>
+      <circle class="fg" cx="75" cy="75" r="62" stroke-dasharray="${C}" stroke-dashoffset="${over ? 0 : C * (1 - frac)}" stroke-linecap="round"/></svg>
+    <div class="c"><div class="big">${over ? "+" + -left : left}</div><div class="sub">${over ? "poäng över" : "poäng kvar"}<br>av ${budget}</div></div></div>`;
+}
+
+function renderIdag() {
+  const d = S.day; if (!d) { app.innerHTML = `<div class="skel"></div>`; return; }
+  const s = d.summary, name = d.profile.name;
+  const weekUsedPct = s.weekly ? Math.max(0, Math.min(100, (s.weeklyLeft / s.weekly) * 100)) : 0;
+  const maxW = Math.max(d.profile.daily * 1.3, ...d.week.map((w) => w.points));
+  const wd = ["M", "T", "O", "T", "F", "L", "S"];
+  app.innerHTML = `
+  <div class="top">
+    <div><div class="hello">${name ? "Hej " + esc(name) + " 👋" : "Hej 👋"}</div><h1>${S.date === today() ? "Din dag" : esc(dayLabel(S.date))}</h1></div>
+    <div class="datenav"><button id="prev" aria-label="Föregående dag">${ICON.left}</button><span class="lbl">${esc(dayLabel(S.date))}</span>
+      <button id="next" aria-label="Nästa dag" ${S.date >= today() ? "disabled" : ""}>${ICON.right}</button></div>
+  </div>
+  <section class="card hero">
+    ${ring(s.left, s.budget)}
+    <div class="stats">
+      <div class="stat"><span>Ätit idag</span><b>${s.used} p</b></div>
+      <div class="stat"><span>Veckopott kvar</span><b style="color:var(--week)">${s.weeklyLeft} av ${s.weekly}</b><div class="bar"><i style="width:${weekUsedPct}%"></i></div></div>
+    </div>
+  </section>
+  <section class="card">
+    <div class="meal-h" style="margin-bottom:12px"><h2>Veckan</h2><span class="muted small">${d.week.reduce((a, w) => a + w.points, 0)} p totalt</span></div>
+    <div class="week">${d.week.map((w, i) => `<button class="wd ${w.date === S.date ? "sel" : ""} ${w.points > d.profile.daily ? "over" : ""} ${w.date > today() ? "future" : ""}" data-date="${w.date}" ${w.date > today() ? "disabled" : ""} aria-label="${w.date}: ${w.points} poäng">
+      <div class="col"><i style="height:${Math.round((w.points / maxW) * 100)}%"></i></div>${wd[i]}</button>`).join("")}</div>
+  </section>
+  ${MEALS.map(([k, label, ico]) => {
+    const es = d.entries.filter((e) => e.meal === k), sum = es.reduce((a, e) => a + e.points, 0);
+    return `<section class="card">
+      <div class="meal-h"><div class="l"><span class="ico">${ico}</span><h2>${label}</h2></div><span class="pts">${es.length ? sum + " p" : ""}</span></div>
+      ${es.length ? `<ul class="items">${es.map((e) => `<li><div class="nm"><div>${esc(e.name)}</div><small>${e.portion_name ? fmt(e.grams) + " " + esc(e.portion_name) : fmt(e.grams, 0) + " g"}</small></div>
+        <span class="pill ${e.points ? "" : "zero"}">${e.points}</span><button class="del" data-del="${e.id}" aria-label="Ta bort ${esc(e.name)}">${ICON.x}</button></li>`).join("")}</ul>` : ""}
+      ${!es.length && d.yesterday?.[k] ? `<button class="again" data-again="${k}"><span class="ai">${ICON.repeat}</span><span class="at"><b>Samma som ${S.date === today() ? "igår" : "dagen innan"}</b>
+        <small>${esc(d.yesterday[k].join(", "))}</small></span></button>` : ""}
+      <div class="mrow"><button class="add" data-add="${k}">${ICON.plus} Lägg till</button>${es.length ? `<button class="add savem" data-savem="${k}" aria-label="Spara ${label.toLowerCase()} som måltid">${ICON.star} Spara</button>` : ""}</div></section>`;
+  }).join("")}
+  <button class="fab" id="fab" aria-label="Lägg till mat">${ICON.plus}</button>`;
+  $("#prev").onclick = () => go(addDays(S.date, -1));
+  $("#next").onclick = () => go(addDays(S.date, 1));
+  app.querySelectorAll(".wd").forEach((b) => (b.onclick = () => go(b.dataset.date)));
+  app.querySelectorAll("[data-add]").forEach((b) => (b.onclick = () => openAdd(b.dataset.add)));
+  $("#fab").onclick = () => openAdd(S.date === today() ? defaultMeal() : "middag");
+  app.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => removeEntry(Number(b.dataset.del))));
+  app.querySelectorAll("[data-again]").forEach((b) => (b.onclick = () => copyYesterday(b.dataset.again, b)));
+  app.querySelectorAll("[data-savem]").forEach((b) => (b.onclick = () => openSaveMeal(b.dataset.savem)));
+}
+// Lägger till flera poster på en gång och visar en gemensam Ångra
+async function addedMany(list, what) {
+  await loadDay(); renderIdag();
+  const p = list.reduce((a, e) => a + e.points, 0);
+  toast(`+${p} p · ${what}`, { label: "Ångra", run: async () => { for (const e of list) await api("entries/" + e.id, { method: "DELETE" }).catch(() => {}); await loadDay(); renderIdag(); } });
+}
+async function copyYesterday(meal, btn) {
+  btn.disabled = true;
+  try { const list = await api("entries/copy", { method: "POST", body: { from: addDays(S.date, -1), to: S.date, meal } });
+    await addedMany(list, `${mealName(meal)} som igår`);
+  } catch { btn.disabled = false; toast("Kunde inte kopiera, försök igen"); }
+}
+function openSaveMeal(meal) {
+  const es = S.day.entries.filter((e) => e.meal === meal), sum = es.reduce((a, e) => a + e.points, 0);
+  const sugg = { frukost: "Vanlig frukost", lunch: "Vanlig lunch", middag: "Vanlig middag", mellanmal: "Vanligt mellanmål" }[meal];
+  openSheet(`<div class="ph"><h2 id="sheet-title">Spara som måltid</h2><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
+    <p class="small muted" style="margin-top:0">Sparade måltider ligger överst när du trycker på Lägg till, och läggs in med ett tryck.</p>
+    <label for="mn">Namn</label><input class="field" id="mn" value="${esc(sugg)}" maxlength="40">
+    <ul class="items">${es.map((e) => `<li><div class="nm"><div>${esc(e.name)}</div><small>${e.portion_name ? fmt(e.grams) + " " + esc(e.portion_name) : fmt(e.grams, 0) + " g"}</small></div><span class="pill ${e.points ? "" : "zero"}">${e.points}</span></li>`).join("")}</ul>
+    <p class="small muted" style="text-align:right">Totalt ${sum} p</p>
+    <button class="btn" id="msave">Spara måltiden</button>`);
+  $("#msave").onclick = async () => {
+    const name = $("#mn").value.trim(); if (!name) { $("#mn").focus(); return toast("Skriv ett namn"); }
+    $("#msave").disabled = true;
+    try { await api("meals", { method: "POST", body: { name, date: S.date, meal } }); closeSheet(); toast(`Sparad: ${name}`); }
+    catch { $("#msave").disabled = false; toast("Kunde inte spara, försök igen"); }
+  };
+  setTimeout(() => $("#mn").select(), 250);
+}
+async function go(date) { S.date = date; await loadDay(); renderIdag(); }
+async function removeEntry(id) {
+  const e = S.day.entries.find((x) => x.id === id);
+  await api("entries/" + id, { method: "DELETE" });
+  await loadDay(); renderIdag();
+  toast(`${e.name} borttagen`, { label: "Ångra", run: async () => { await api("entries", { method: "POST", body: { date: e.date, meal: e.meal, foodId: e.foodId, grams: e.grams } }); await loadDay(); renderIdag(); } });
+}
+
+/* ---------------- LÄGG TILL (sheet) ---------------- */
+const sheet = $("#sheet"), panel = $(".panel", sheet);
+function openSheet(html) {
+  if (stopScan) stopScan();
+  panel.innerHTML = `<div class="grab"></div>` + html; sheet.hidden = false; document.body.style.overflow = "hidden";
+  panel.querySelectorAll("[data-close]").forEach((b) => (b.onclick = closeSheet));
+}
+function closeSheet() { if (stopScan) stopScan(); sheet.hidden = true; document.body.style.overflow = ""; }
+sheet.querySelector(".scrim").onclick = closeSheet;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !sheet.hidden) closeSheet(); });
+
+const foodRow = (f, extra = "") => {
+  const p = f.points != null ? f.points : f.zero ? 0 : Math.max(0, Math.round((f.kcal + 4 * f.satfat + 4 * f.sugar - 3 * f.protein) / 33));
+  const unit = f.points != null ? `per ${esc(f.portion_name || "portion")}` : `per 100 g · ${fmt(f.kcal, 0)} kcal`;
+  return `<li><button data-food="${f.id}"><div class="nm"><div>${esc(f.name)}</div><small>${unit}${extra}</small></div><span class="pill ${p ? "" : "zero"}">${p}</span></button></li>`;
+};
+
+async function openAdd(meal) {
+  let cache = {};
+  openSheet(`<div class="ph"><h2 id="sheet-title">Lägg till i ${esc(mealName(meal).toLowerCase())}</h2><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
+    <div class="search"><input class="field" id="q" type="search" placeholder="Sök livsmedel, t.ex. havregryn" autocomplete="off" enterkeyhint="search">${S.me?.features?.photo ? `<button class="scanbtn" id="photo" aria-label="Fota tallriken">${ICON.camera}</button>` : ""}<button class="scanbtn" id="scan" aria-label="Skanna streckkod">${ICON.barcode}</button></div>
+    <div id="res"><div class="skel" style="height:80px"></div></div>
+    <p class="small muted" style="text-align:center;margin-top:16px">Hittar du inte? <button class="linkbtn" id="own">Skapa egen mat</button></p>`);
+  const res = $("#res"), q = $("#q");
+  const bind = (list) => res.querySelectorAll("[data-food]").forEach((b) => (b.onclick = () => openDetail(list.find((f) => f.id == b.dataset.food), meal)));
+  let [recent, meals] = await Promise.all([api("recent"), api("meals").catch(() => [])]);
+  const mealRow = (sm) => `<li class="smeal"><button data-meal="${sm.id}"><span class="ai">${ICON.star}</span><div class="nm"><div>${esc(sm.name)}</div>
+    <small>${esc(sm.items.map((i) => i.name).join(", "))}</small></div><span class="pill ${sm.points ? "" : "zero"}">${sm.points}</span></button>
+    <button class="del" data-mdel="${sm.id}" aria-label="Ta bort ${esc(sm.name)}">${ICON.trash}</button></li>`;
+  const showRecent = () => {
+    const m = meals.length ? `<div class="sect">Dina måltider</div><ul class="results">${meals.map(mealRow).join("")}</ul>` : "";
+    res.innerHTML = m + (recent.length ? `<div class="sect">Dina vanligaste</div><ul class="results">${recent.map((f) => foodRow(f)).join("")}</ul>`
+      : `<div class="empty"><div class="e">🔍</div>Sök bland drygt 2 600 livsmedel från Livsmedelsverket.<br>Frukt, bär, grönsaker, baljväxter och ägg är 0 poäng.</div>`);
+    bind(recent);
+    res.querySelectorAll("[data-meal]").forEach((b) => (b.onclick = async () => {
+      const sm = meals.find((x) => x.id == b.dataset.meal); b.disabled = true;
+      try { const list = await api(`meals/${sm.id}/add`, { method: "POST", body: { date: S.date, meal } }); closeSheet(); await addedMany(list, sm.name); }
+      catch { b.disabled = false; toast("Kunde inte lägga till, försök igen"); }
+    }));
+    res.querySelectorAll("[data-mdel]").forEach((b) => (b.onclick = async () => {
+      const sm = meals.find((x) => x.id == b.dataset.mdel);
+      if (!confirm(`Ta bort den sparade måltiden ”${sm.name}”? Maten du redan loggat påverkas inte.`)) return;
+      try { await api("meals/" + sm.id, { method: "DELETE" }); meals = meals.filter((x) => x !== sm); if (!q.value.trim()) showRecent(); toast("Borttagen"); }
+      catch { toast("Kunde inte ta bort"); }
+    }));
+  };
+  showRecent();
+  let t;
+  q.oninput = () => { clearTimeout(t); t = setTimeout(async () => {
+    const s = q.value.trim(); if (!s) return showRecent();
+    const list = cache[s] || (cache[s] = await api("foods?q=" + encodeURIComponent(s)));
+    if (q.value.trim() !== s) return;
+    res.innerHTML = list.length ? `<ul class="results">${list.map((f) => foodRow(f)).join("")}</ul>` : `<div class="empty"><div class="e">🤔</div>Inget hittades för ”${esc(s)}”.</div>`;
+    bind(list);
+  }, 160); };
+  $("#own").onclick = () => openCustom(meal, q.value.trim());
+  $("#scan").onclick = () => openScan(meal);
+  if ($("#photo")) $("#photo").onclick = () => openPhoto(meal);
+  setTimeout(() => q.focus(), 250);
+}
+
+function openDetail(f, meal) {
+  const perPortion = f.points != null;
+  let amount = perPortion ? 1 : f.lastGrams || 100, m = meal;
+  const presets = perPortion ? [0.5, 1, 2, 3] : [...new Set([...(f.portion_g ? [Math.round(f.portion_g)] : []), 25, 50, 100, 150, 200, 300])].sort((a, b) => a - b);
+  if (!perPortion && !f.lastGrams && f.portion_g) amount = Math.round(f.portion_g);
+  const pts = () => perPortion ? Math.max(0, Math.round(f.points * amount)) : f.zero ? 0 : Math.max(0, Math.round((f.kcal + 4 * f.satfat + 4 * f.sugar - 3 * f.protein) * amount / 100 / 33));
+  openSheet(`<div class="ph"><button class="x" id="back" aria-label="Tillbaka">${ICON.left}</button><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
+    <div class="detail">
+      <h2 id="sheet-title" style="font-size:1.3rem">${esc(f.name)}</h2>
+      <div class="small muted">${esc(f.group || "")}${f.zero ? ' · <span class="zero-badge">0 poäng</span>' : ""}</div>
+      <div class="pts-big"><b id="pts">${pts()}</b><span>poäng</span></div>
+      ${perPortion ? "" : `<div class="macros"><div><b>${fmt(f.kcal, 0)}</b><span>kcal</span></div><div><b>${fmt(f.protein)}</b><span>protein</span></div><div><b>${fmt(f.sugar)}</b><span>socker</span></div><div><b>${fmt(f.satfat)}</b><span>mättat fett</span></div></div>
+        <p class="small muted" style="text-align:center;margin:-4px 0 6px">per 100 g</p>`}
+      <label for="amt">${perPortion ? "Antal " + esc(f.portion_name || "portioner") : "Mängd i gram"}</label>
+      <div class="stepper"><button id="minus" aria-label="Minska">−</button><input class="field" id="amt" inputmode="decimal" value="${amount}"><button id="plus" aria-label="Öka">+</button></div>
+      <div class="chips" id="pre">${presets.map((p) => `<button class="chip ${p == amount ? "on" : ""}" data-p="${p}">${fmt(p)}${perPortion ? "" : " g"}${!perPortion && f.portion_g && p === Math.round(f.portion_g) ? " · portion" : ""}</button>`).join("")}</div>
+      <label>Måltid</label>
+      <div class="chips" id="meals">${MEALS.map(([k, l]) => `<button class="chip ${k === m ? "on" : ""}" data-m="${k}">${l}</button>`).join("")}</div>
+      <button class="btn" id="save" style="margin-top:20px">Lägg till</button>
+    </div>`);
+  const amt = $("#amt"), step = perPortion ? 0.5 : (amount >= 100 ? 25 : 10);
+  const upd = () => { const v = parseFloat(String(amt.value).replace(",", ".")); amount = v > 0 ? v : 0; $("#pts").textContent = amount ? pts() : "–";
+    $("#save").disabled = !(amount > 0 && amount <= 5000); panel.querySelectorAll("#pre .chip").forEach((c) => c.classList.toggle("on", Number(c.dataset.p) === amount)); };
+  amt.oninput = upd;
+  $("#minus").onclick = () => { amt.value = Math.max(step, +(amount - step).toFixed(2)); upd(); };
+  $("#plus").onclick = () => { amt.value = +(amount + step).toFixed(2); upd(); };
+  panel.querySelectorAll("#pre .chip").forEach((c) => (c.onclick = () => { amt.value = c.dataset.p; upd(); }));
+  panel.querySelectorAll("#meals .chip").forEach((c) => (c.onclick = () => { m = c.dataset.m; panel.querySelectorAll("#meals .chip").forEach((x) => x.classList.toggle("on", x === c)); }));
+  $("#back").onclick = () => openAdd(m);
+  $("#save").onclick = async () => {
+    $("#save").disabled = true;
+    try { const e = await api("entries", { method: "POST", body: { date: S.date, meal: m, foodId: f.id, grams: amount } });
+      closeSheet(); await loadDay(); renderIdag(); toast(`+${e.points} p · ${e.name}`);
+    } catch { $("#save").disabled = false; toast("Kunde inte spara, försök igen"); }
+  };
+}
+
+function openCustom(meal, name = "", barcode = "") {
+  let mode = "points";
+  openSheet(`<div class="ph"><button class="x" id="back" aria-label="Tillbaka">${ICON.left}</button><h2 id="sheet-title">Egen mat</h2><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
+    <label for="cn">Namn</label><input class="field" id="cn" value="${esc(name)}" placeholder="t.ex. Mormors kanelbulle" maxlength="80">
+    <label>Ange som</label><div class="chips" id="mode"><button class="chip on" data-mode="points">Poäng per portion</button><button class="chip" data-mode="nutr">Näringsvärde per 100 g</button></div>
+    <div id="mp"><div class="row"><div><label for="cp">Poäng</label><input class="field" id="cp" inputmode="decimal" placeholder="4"></div>
+      <div><label for="cu">Portion</label><input class="field" id="cu" placeholder="st" value="st" maxlength="20"></div></div></div>
+    <div id="mn" hidden><div class="row"><div><label for="ck">kcal</label><input class="field" id="ck" inputmode="decimal"></div><div><label for="cpr">Protein g</label><input class="field" id="cpr" inputmode="decimal"></div></div>
+      <div class="row"><div><label for="cs">Socker g</label><input class="field" id="cs" inputmode="decimal"></div><div><label for="cf">Mättat fett g</label><input class="field" id="cf" inputmode="decimal"></div></div>
+      <p class="small muted">Står på förpackningen under ”Näringsvärde per 100 g”.</p></div>
+    ${barcode ? `<p class="small muted">Streckkod ${esc(barcode)} kopplas till maten, så hittar du den direkt nästa gång du skannar.</p>` : ""}
+    <button class="btn" id="csave" style="margin-top:20px">Spara och välj</button>`);
+  panel.querySelectorAll("#mode .chip").forEach((c) => (c.onclick = () => { mode = c.dataset.mode; panel.querySelectorAll("#mode .chip").forEach((x) => x.classList.toggle("on", x === c));
+    $("#mp").hidden = mode !== "points"; $("#mn").hidden = mode === "points"; }));
+  $("#back").onclick = () => openAdd(meal);
+  const n = (id) => { const v = parseFloat(String($(id).value).replace(",", ".")); return Number.isFinite(v) ? v : 0; };
+  $("#csave").onclick = async () => {
+    const nm = $("#cn").value.trim(); if (!nm) { $("#cn").focus(); return toast("Skriv ett namn"); }
+    const body = mode === "points" ? { name: nm, points: n("#cp"), portion_name: $("#cu").value.trim() || "portion" }
+      : { name: nm, kcal: n("#ck"), protein: n("#cpr"), sugar: n("#cs"), satfat: n("#cf") };
+    if (barcode) body.barcode = barcode;
+    try { const f = await api("custom-foods", { method: "POST", body }); openDetail(f, meal); } catch { toast("Kunde inte spara"); }
+  };
+  setTimeout(() => $("#cn").focus(), 250);
+}
+
+
+/* ---------------- SKANNA STRECKKOD ---------------- */
+let stopScan = null;
+const loadZxing = () => window.ZXing ? Promise.resolve(window.ZXing) : new Promise((ok, bad) => {
+  const s = document.createElement("script"); s.src = "vendor/zxing.min.js"; s.onload = () => ok(window.ZXing); s.onerror = bad; document.head.appendChild(s);
+});
+async function openScan(meal) {
+  openSheet(`<div class="ph"><button class="x" id="back" aria-label="Tillbaka">${ICON.left}</button><h2 id="sheet-title">Skanna streckkod</h2><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
+    <div class="scanbox"><video id="cam" playsinline muted autoplay></video><div class="frame"><i></i></div></div>
+    <p class="small muted" id="scanst" style="text-align:center;margin:10px 0 4px">Startar kameran …</p>
+    <label for="bc">Eller skriv in numret under streckkoden</label>
+    <div class="row"><input class="field" id="bc" inputmode="numeric" placeholder="7310865004703" maxlength="14"><button class="btn" id="bcgo" style="flex:0 0 auto;width:auto">Sök</button></div>`);
+  $("#back").onclick = () => openAdd(meal);
+  const st = $("#scanst"), video = $("#cam");
+  let done = false;
+  const found = async (code) => {
+    if (done) return; done = true; if (stopScan) stopScan(); navigator.vibrate?.(40);
+    st.textContent = `Letar upp ${code} …`;
+    try { const f = await api("barcode/" + code); openDetail(f, meal); }
+    catch (e) {
+      if (String(e.message) === "not_found") { openCustom(meal, "", code); toast("Produkten finns inte än – fyll i den en gång"); }
+      else { done = false; st.textContent = "Kunde inte slå upp streckkoden just nu. Försök igen."; }
+    }
+  };
+  $("#bcgo").onclick = () => { const c = $("#bc").value.replace(/\D/g, ""); if (c.length >= 8) found(c); else toast("Streckkoden har 8–13 siffror"); };
+  $("#bc").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#bcgo").click(); });
+  try {
+    if ("BarcodeDetector" in window && (await BarcodeDetector.getSupportedFormats()).includes("ean_13")) {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 } }, audio: false });
+      video.srcObject = stream; await video.play();
+      const det = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e"] });
+      let on = true; stopScan = () => { on = false; stream.getTracks().forEach((t) => t.stop()); stopScan = null; };
+      st.textContent = "Håll streckkoden inom ramen";
+      const loop = async () => { if (!on) return; try { const r = await det.detect(video); if (r[0]) return found(r[0].rawValue); } catch {} setTimeout(loop, 180); };
+      loop();
+    } else {
+      const Z = await loadZxing();
+      const hints = new Map([[Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E]]]);
+      const reader = new Z.BrowserMultiFormatReader(hints, 200);
+      stopScan = () => { reader.reset(); stopScan = null; };
+      st.textContent = "Håll streckkoden inom ramen";
+      await reader.decodeFromConstraints({ video: { facingMode: "environment" }, audio: false }, video, (res) => { if (res) found(res.getText()); });
+    }
+  } catch (e) {
+    st.textContent = e && e.name === "NotAllowedError" ? "Kameran är blockerad. Tillåt kamera för sidan, eller skriv in numret nedan." : "Kameran gick inte att starta. Skriv in numret nedan.";
+  }
+}
+
+/* ---------------- FOTA TALLRIKEN ---------------- */
+// Bilden krymps i telefonen (max 1280 px) innan den skickas. Den sparas inte någonstans.
+async function shrink(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const k = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement("canvas"); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+  cv.getContext("2d").drawImage(bmp, 0, 0, cv.width, cv.height); bmp.close?.();
+  return cv.toDataURL("image/jpeg", 0.82);
+}
+const kcalOf = (f, g) => (f.points != null ? null : (f.kcal * g) / 100);
+const ptsOf = (f, g) => (f.points != null ? Math.max(0, Math.round(f.points * g)) : f.zero ? 0 : Math.max(0, Math.round(((f.kcal + 4 * (f.satfat || 0) + 4 * (f.sugar || 0) - 3 * (f.protein || 0)) * g) / 100 / 33)));
+
+function openPhoto(meal) {
+  const pick = document.createElement("input");
+  pick.type = "file"; pick.accept = "image/*"; pick.capture = "environment";
+  pick.onchange = async () => {
+    const file = pick.files?.[0]; if (!file) return;
+    openSheet(`<div class="ph"><button class="x" id="back" aria-label="Tillbaka">${ICON.left}</button><h2 id="sheet-title">Fota tallriken</h2><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
+      <div class="platepic"><img id="pimg" alt="Din tallrik"><div class="scanline"></div></div>
+      <p class="small muted" id="pst" style="text-align:center">Tittar på tallriken …</p>`);
+    $("#back").onclick = () => openAdd(meal);
+    let img;
+    try { img = await shrink(file); $("#pimg").src = img; } catch { $("#pst").textContent = "Kunde inte läsa bilden. Prova en annan."; return; }
+    try { const r = await api("plate", { method: "POST", body: { image: img } }); reviewPlate(r, img, meal); }
+    catch (e) {
+      const m = String(e.message);
+      $("#pst").innerHTML = (m === "limit" ? "Du har fotat många tallrikar senaste dygnet. Försök igen senare, eller lägg till maten som vanligt."
+        : m === "busy" ? "AI:n är upptagen just nu. Vänta en minut och försök igen."
+        : "Det gick inte att analysera bilden just nu.") + ` <button class="linkbtn" id="again">Försök igen</button>`;
+      $("#again").onclick = () => openPhoto(meal);
+      document.querySelector(".platepic")?.classList.add("done");
+    }
+  };
+  pick.click();
+}
+
+function reviewPlate(r, img, meal) {
+  let m = meal;
+  const rows = r.items.map((it) => ({ ...it, on: true, choice: it.exact && it.candidates[0] ? String(it.candidates[0].id) : "est" }));
+  const foodFor = (row) => (row.choice === "est" ? { ...row.estimate, zero: false, points: null, name: row.name } : row.candidates.find((c) => String(c.id) === row.choice));
+  const html = () => `<div class="ph"><button class="x" id="back" aria-label="Tillbaka">${ICON.left}</button><h2 id="sheet-title">Din tallrik</h2><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
+    <div class="platepic small"><img src="${img}" alt="Din tallrik"></div>
+    ${rows.length ? `<div class="platesum"><div><b id="tkcal">–</b><span>kcal</span></div><div><b id="tpts">–</b><span>poäng</span></div></div>
+    <p class="small muted" style="margin:4px 2px 10px">AI:ns gissning – rätta mängder och val innan du sparar. Dolt fett som stekfett syns sällan på bild.</p>
+    <ul class="plist">${rows.map((row, i) => `<li class="${row.on ? "" : "off"}" data-i="${i}">
+      <div class="prow1"><label class="chk"><input type="checkbox" ${row.on ? "checked" : ""} data-on="${i}" aria-label="Ta med ${esc(row.name)}"><span>${esc(row.name)}</span></label><span class="pill" id="pp${i}">–</span></div>
+      <select class="field sel" data-sel="${i}" aria-label="Livsmedel för ${esc(row.name)}">
+        ${row.candidates.map((c) => `<option value="${c.id}" ${row.choice === String(c.id) ? "selected" : ""}>${esc(c.name)}${c.points != null ? "" : ` · ${fmt(c.kcal, 0)} kcal/100 g`}</option>`).join("")}
+        <option value="est" ${row.choice === "est" ? "selected" : ""}>AI:ns uppskattning · ${fmt(row.estimate.kcal, 0)} kcal/100 g</option></select>
+      <div class="prow2"><div class="stepper sm"><button data-minus="${i}" aria-label="Minska">−</button><input class="field" data-g="${i}" inputmode="decimal" value="${row.grams}" aria-label="Gram"><button data-plus="${i}" aria-label="Öka">+</button></div>
+        <span class="small muted" id="pk${i}"></span></div></li>`).join("")}</ul>`
+      : `<div class="empty"><div class="e">🤔</div>Hittade ingen mat på bilden.</div>`}
+    ${r.note ? `<p class="small muted" style="text-align:center">${esc(r.note)}</p>` : ""}
+    ${rows.length ? `<label>Måltid</label><div class="chips" id="meals">${MEALS.map(([k, l]) => `<button class="chip ${k === m ? "on" : ""}" data-m="${k}">${l}</button>`).join("")}</div>
+    <button class="btn" id="psave" style="margin-top:18px">Lägg till</button>` : `<button class="btn ghost" id="retry">Fota igen</button>`}`;
+  openSheet(html());
+  $("#back").onclick = () => openAdd(m);
+  if (!rows.length) { $("#retry").onclick = () => openPhoto(m); return; }
+  const upd = () => {
+    let tk = 0, tp = 0, n = 0;
+    rows.forEach((row, i) => {
+      const f = foodFor(row), g = row.grams > 0 ? row.grams : 0, pts = f ? ptsOf(f, g) : 0, kc = f ? kcalOf(f, g) : null;
+      $("#pp" + i).textContent = pts; $("#pp" + i).classList.toggle("zero", !pts);
+      $("#pk" + i).textContent = kc != null ? `≈ ${fmt(kc, 0)} kcal` : "";
+      panel.querySelector(`li[data-i="${i}"]`).classList.toggle("off", !row.on);
+      if (row.on && g) { tp += pts; tk += kc || 0; n++; }
+    });
+    $("#tkcal").textContent = fmt(tk, 0); $("#tpts").textContent = tp;
+    $("#psave").textContent = n ? `Lägg till ${n} ${n === 1 ? "sak" : "saker"} · ${tp} p` : "Välj minst en sak"; $("#psave").disabled = !n;
+  };
+  panel.querySelectorAll("[data-on]").forEach((c) => (c.onchange = () => { rows[c.dataset.on].on = c.checked; upd(); }));
+  panel.querySelectorAll("[data-sel]").forEach((s) => (s.onchange = () => { rows[s.dataset.sel].choice = s.value; upd(); }));
+  panel.querySelectorAll("[data-g]").forEach((inp) => (inp.oninput = () => { const v = parseFloat(String(inp.value).replace(",", ".")); rows[inp.dataset.g].grams = v > 0 && v <= 5000 ? v : 0; upd(); }));
+  const bump = (i, d) => { const row = rows[i], step = row.grams >= 100 ? 25 : 10; row.grams = Math.max(step, Math.round(row.grams + d * step)); panel.querySelector(`[data-g="${i}"]`).value = row.grams; upd(); };
+  panel.querySelectorAll("[data-minus]").forEach((b) => (b.onclick = () => bump(b.dataset.minus, -1)));
+  panel.querySelectorAll("[data-plus]").forEach((b) => (b.onclick = () => bump(b.dataset.plus, 1)));
+  panel.querySelectorAll("#meals .chip").forEach((c) => (c.onclick = () => { m = c.dataset.m; panel.querySelectorAll("#meals .chip").forEach((x) => x.classList.toggle("on", x === c)); }));
+  $("#psave").onclick = async () => {
+    const items = rows.filter((row) => row.on && row.grams > 0).map((row) => row.choice === "est" ? { name: row.name, estimate: row.estimate, grams: row.grams } : { foodId: Number(row.choice), grams: row.grams });
+    $("#psave").disabled = true;
+    try { const es = await api("plate/entries", { method: "POST", body: { date: S.date, meal: m, items } });
+      closeSheet(); await loadDay(); renderIdag(); toast(`+${es.reduce((a, e) => a + e.points, 0)} p · tallriken tillagd (≈ ${$("#tkcal")?.textContent || ""} kcal)`.replace(" (≈  kcal)", ""));
+    } catch { $("#psave").disabled = false; toast("Kunde inte spara, försök igen"); }
+  };
+  upd();
+}
+
+/* ---------------- VIKT ---------------- */
+function chart(ws, goal) {
+  if (ws.length < 2) return `<div class="empty"><div class="e">📈</div>Grafen visas när du har loggat minst två vägningar.</div>`;
+  const W = 520, H = 250, P = { l: 58, r: 14, t: 14, b: 34 };
+  const xs = ws.map((w) => new Date(w.date + "T12:00:00").getTime()), ys = ws.map((w) => w.kg);
+  let lo = Math.min(...ys, goal ?? Infinity), hi = Math.max(...ys, goal ?? -Infinity); const pad = Math.max(0.5, (hi - lo) * 0.15); lo -= pad; hi += pad;
+  const x0 = xs[0], x1 = xs[xs.length - 1] || x0 + 1;
+  const X = (t) => P.l + ((t - x0) / (x1 - x0 || 1)) * (W - P.l - P.r), Y = (v) => P.t + (1 - (v - lo) / (hi - lo)) * (H - P.t - P.b);
+  const pts = ws.map((w, i) => [X(xs[i]), Y(w.kg)]);
+  const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join("");
+  const ticks = [lo + pad, (lo + hi) / 2, hi - pad];
+  const lbl = (t) => new Date(t).toLocaleDateString("sv-SE", { day: "numeric", month: "short" });
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Viktkurva">
+    <defs><linearGradient id="wgrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--acc)" stop-opacity=".28"/><stop offset="1" stop-color="var(--acc)" stop-opacity="0"/></linearGradient></defs>
+    ${ticks.map((t) => `<line class="grid" x1="${P.l}" x2="${W - P.r}" y1="${Y(t)}" y2="${Y(t)}"/><text x="${P.l - 8}" y="${Y(t) + 4}" text-anchor="end">${fmt(t)}</text>`).join("")}
+    ${goal ? `<line class="goal" x1="${P.l}" x2="${W - P.r}" y1="${Y(goal)}" y2="${Y(goal)}"/>` : ""}
+    <path class="area" d="${line}L${pts[pts.length - 1][0]},${H - P.b}L${pts[0][0]},${H - P.b}Z"/>
+    <path class="ln" d="${line}" vector-effect="non-scaling-stroke"/>
+    ${ws.length <= 40 ? pts.map((p) => `<circle class="dot" cx="${p[0]}" cy="${p[1]}" r="3.5" vector-effect="non-scaling-stroke"/>`).join("") : ""}
+    <text x="${P.l}" y="${H - 8}">${lbl(x0)}</text><text x="${W - P.r}" y="${H - 8}" text-anchor="end">${lbl(x1)}</text></svg>`;
+}
+
+async function renderVikt() {
+  if (!S.weights) { app.innerHTML = `<div class="skel"></div>`; S.weights = await api("weights"); }
+  const ws = S.weights, p = S.me.profile, last = ws[ws.length - 1], start = p.start_w ?? ws[0]?.kg, goal = p.goal_w;
+  const lost = last && start ? start - last.kg : null, toGoal = last && goal ? last.kg - goal : null;
+  const prog = start && goal && last && start !== goal ? Math.max(0, Math.min(100, ((start - last.kg) / (start - goal)) * 100)) : null;
+  const todays = ws.find((w) => w.date === today());
+  app.innerHTML = `
+  <div class="top"><div><div class="hello">Din resa</div><h1>Vikt</h1></div></div>
+  <section class="card">
+    ${last ? `<div class="wbig"><b>${fmt(last.kg)}</b><span class="muted">kg · ${esc(dayLabel(last.date).toLowerCase())}</span></div>
+      <div class="kpis"><div><span>Sedan start</span><b style="color:${lost > 0 ? "var(--acc)" : "inherit"}">${lost != null ? (lost > 0 ? "−" : lost < 0 ? "+" : "") + fmt(Math.abs(lost)) + " kg" : "–"}</b></div>
+        <div><span>Kvar till mål</span><b>${toGoal != null ? (toGoal <= 0 ? "Nått! 🎉" : fmt(toGoal) + " kg") : "–"}</b></div>
+        <div><span>Mål</span><b>${goal ? fmt(goal) + " kg" : "–"}</b></div></div>
+      ${prog != null ? `<div class="goalbar" aria-label="${Math.round(prog)} % av målet"><i style="width:${prog}%"></i></div><p class="small muted" style="margin:6px 0 0">${Math.round(prog)} % av vägen till målet</p>` : ""}`
+      : `<div class="empty"><div class="e">⚖️</div>Logga din första vägning nedan.${goal ? "" : "<br>Sätt gärna mål under Profil."}</div>`}
+  </section>
+  <section class="card">
+    <h2>${todays ? "Ändra dagens vägning" : "Logga vikt"}</h2>
+    <div class="row" style="margin-top:10px;align-items:end">
+      <div><label for="wkg">Kg</label><input class="field" id="wkg" inputmode="decimal" placeholder="${last ? fmt(last.kg) : "80,0"}" value="${todays ? fmt(todays.kg) : ""}"></div>
+      <div><label for="wd">Datum</label><input class="field" id="wd" type="date" value="${today()}" max="${today()}"></div>
+    </div>
+    <button class="btn" id="wsave" style="margin-top:14px">Spara</button>
+  </section>
+  <section class="card"><h2 style="margin-bottom:10px">Utveckling</h2>${chart(ws, goal)}</section>
+  ${ws.length ? `<section class="card"><h2>Vägningar</h2><ul class="items wlist">${ws.slice().reverse().slice(0, 30).map((w, i, a) => {
+    const prev = a[i + 1], diff = prev ? w.kg - prev.kg : null;
+    return `<li><div class="nm"><div>${fmt(w.kg)} kg</div><small>${esc(new Date(w.date + "T12:00:00").toLocaleDateString("sv-SE", { weekday: "short", day: "numeric", month: "short", year: "numeric" }))}</small></div>
+      ${diff != null ? `<span class="pill ${diff > 0 ? "zero" : ""}">${diff > 0 ? "+" : diff < 0 ? "−" : "±"}${fmt(Math.abs(diff))}</span>` : ""}
+      <button class="del" data-wdel="${w.date}" aria-label="Ta bort vägning">${ICON.x}</button></li>`; }).join("")}</ul></section>` : ""}`;
+  $("#wsave").onclick = async () => {
+    const kg = parseFloat($("#wkg").value.replace(",", "."));
+    if (!(kg >= 20 && kg <= 400)) { $("#wkg").focus(); return toast("Skriv vikten i kg, t.ex. 82,4"); }
+    await api("weights", { method: "POST", body: { date: $("#wd").value || today(), kg } });
+    S.weights = await api("weights"); renderVikt(); toast("Vägning sparad");
+  };
+  app.querySelectorAll("[data-wdel]").forEach((b) => (b.onclick = async () => { await api("weights/" + b.dataset.wdel, { method: "DELETE" }); S.weights = await api("weights"); renderVikt(); }));
+}
+
+/* ---------------- PROFIL ---------------- */
+function renderProfil() {
+  const p = S.me.profile;
+  app.innerHTML = `
+  <div class="top"><div><div class="hello">${esc(S.me.email)}</div><h1>Profil</h1></div></div>
+  <section class="card">
+    <label for="pn" style="margin-top:0">Namn</label><input class="field" id="pn" value="${esc(p.name)}" placeholder="Vad ska vi kalla dig?" maxlength="40">
+    <div class="row"><div><label for="pd">Poäng per dag</label><input class="field" id="pd" inputmode="numeric" value="${p.daily}"></div>
+      <div><label for="pw">Veckopott</label><input class="field" id="pw" inputmode="numeric" value="${p.weekly}"></div></div>
+    <div class="row"><div><label for="ps">Startvikt kg</label><input class="field" id="ps" inputmode="decimal" value="${p.start_w != null ? fmt(p.start_w) : ""}"></div>
+      <div><label for="pg">Målvikt kg</label><input class="field" id="pg" inputmode="decimal" value="${p.goal_w != null ? fmt(p.goal_w) : ""}"></div></div>
+    <button class="btn" id="psave" style="margin-top:18px">Spara</button>
+  </section>
+  <section class="card">
+    <h2>Så räknas poängen</h2>
+    <p class="small muted">Poängen bygger på kalorier, och blir högre av socker och mättat fett men lägre av protein:</p>
+    <p class="small" style="background:var(--bg2);padding:10px 12px;border-radius:12px;font-weight:600">(kcal + 4 × socker + 4 × mättat fett − 3 × protein) ÷ 33</p>
+    <p class="small muted">Frukt, bär, grönsaker, baljväxter och ägg är 0 poäng (inte torkat, friterat, juice eller sylt). Går du över dagens poäng tas resten från veckopotten, som börjar om varje måndag.</p>
+    <p class="small muted">Livsmedelsdata: Livsmedelsverkets livsmedelsdatabas.</p>
+  </section>`;
+  const n = (id) => { const v = $(id).value.trim().replace(",", "."); return v === "" ? null : Number(v); };
+  $("#psave").onclick = async () => {
+    try { S.me.profile = await api("profile", { method: "PUT", body: { name: $("#pn").value.trim(), daily: n("#pd"), weekly: n("#pw"), start_w: n("#ps"), goal_w: n("#pg") } });
+      S.day = null; toast("Sparat ✓"); } catch { toast("Kontrollera värdena (poäng per dag 5–80)"); }
+  };
+}
+
+/* ---------------- start ---------------- */
+async function show(tab) {
+  S.tab = tab; if (location.hash.slice(1) !== tab) history.replaceState(null, "", "#" + tab);
+  document.querySelectorAll(".tabbar button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  window.scrollTo(0, 0);
+  if (tab === "idag") { renderIdag(); if (!S.day || S.day.date !== S.date) { await loadDay(); } renderIdag(); }
+  if (tab === "vikt") await renderVikt();
+  if (tab === "profil") renderProfil();
+}
+document.querySelectorAll(".tabbar button").forEach((b) => (b.onclick = () => show(b.dataset.tab)));
+window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (S.me && ["idag", "vikt", "profil"].includes(h) && h !== S.tab) { closeSheet(); show(h); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.tab === "idag" && S.date < today() && S.day && S.day.date === S.date && S.date === addDays(today(), -1)) go(today()); });
+
+(async () => {
+  try { S.me = await api("me"); } catch { app.innerHTML = `<div class="empty"><div class="e">😕</div>Kunde inte ansluta. Försök igen om en stund.</div>`; return; }
+  const h = location.hash.slice(1);
+  await show(!S.me.profile.name ? "profil" : ["idag", "vikt", "profil"].includes(h) ? h : "idag");
+  if (h === "add" && S.me.profile.name) openAdd(defaultMeal());
+  if (!S.me.profile.name) toast("Välkommen! Börja med att fylla i din profil");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+})();
