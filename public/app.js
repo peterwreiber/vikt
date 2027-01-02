@@ -731,7 +731,7 @@ function renderProfil() {
   <section class="card"><div class="meal-h"><h2>Utmärkelser</h2><span class="small muted" id="blong"></span></div><div class="badges" id="badges"><div class="skel" style="height:90px"></div></div></section>
   <section class="card">
     <div class="meal-h"><div class="l"><span class="ai" style="margin-right:10px">${ICON.heart}</span><h2>Apple Hälsa och påminnelse</h2></div></div>
-    <p class="small muted">En genväg på iPhone skickar vikt och steg från Hälsa hit, loggar dagens kalorier i Hälsa och påminner dig på kvällen om du inte har loggat något.</p>
+    <p class="small muted">En genväg på iPhone skickar vikt och steg från Hälsa hit varje kväll och påminner dig om du inte har loggat något.</p>
     <button class="btn ghost" id="health">Koppla Apple Hälsa</button>
   </section>
   <section class="card">
@@ -773,26 +773,32 @@ function renderProfil() {
 
 /* ---- Apple Hälsa via Genvägar ---- */
 async function openHealth(newToken = null) {
-  const info = newToken ? null : (await api("health-token").catch(() => ({ token: null }))).token;
+  const res = await api("health-token").catch(() => ({ token: null, shortcut: null }));
+  const info = newToken ? null : res.token, link = res.shortcut;
   const url = new URL("api/hook/health", location.href).href;
   const when = (t) => new Date(t).toLocaleString("sv-SE", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const copyRow = (label, val, id) => `<label>${label}</label><div class="copyrow"><code id="${id}">${esc(val)}</code><button class="scanbtn" data-copy="${id}" aria-label="Kopiera ${label.toLowerCase()}">${ICON.copy}</button></div>`;
+  const auto = `<li>Öppna <b>Genvägar</b> → fliken <b>Automation</b> → <b>+</b> → <i>Tid på dagen</i>, t.ex. 21:00 dagligen → välj <i>Vikt</i> → <i>Kör direkt</i>.</li>`;
+  const easy = link ? `<ol class="easy">
+      <li>${newToken ? "Kopiera nyckeln ovan." : info ? "Skapa en ny nyckel (knappen ovan) och kopiera den." : "Tryck <b>Skapa nyckel</b> och kopiera den."}</li>
+      <li><a class="btn" href="${esc(link)}" target="_blank" rel="noopener">Hämta genvägen</a> Tryck <b>Lägg till genväg</b> och klistra in nyckeln när den frågar.</li>
+      <li>Kör genvägen en gång och tillåt Hälsa.</li>${auto}</ol>` : "";
   openSheet(`<div class="ph"><h2 id="sheet-title">Apple Hälsa</h2><button class="x" data-close aria-label="Stäng">${ICON.x}</button></div>
-    <p class="small muted" style="margin-top:0">Du bygger en genväg i appen <b>Genvägar</b> en gång (ca 5 minuter). Sedan körs den automatiskt varje kväll.</p>
-    ${newToken ? `<div class="notice">Kopiera nyckeln nu – den visas bara den här gången.</div>${copyRow("Adress", url, "hu")}${copyRow("Nyckel", newToken, "ht")}`
+    <p class="small muted" style="margin-top:0">Skickar din senaste vikt och dagens steg från Hälsa till Vikt, automatiskt varje kväll.</p>
+    ${newToken ? `<div class="notice">Kopiera nyckeln nu – den visas bara den här gången.</div>${copyRow("Nyckel", newToken, "ht")}`
       : info ? `<p class="small">✅ Kopplad sedan ${when(info.created)}${info.lastUsed ? ` · senast använd ${when(info.lastUsed)}` : " · inte använd än"}.</p>
         <div class="row"><button class="btn ghost" id="hnew">Ny nyckel</button><button class="btn ghost" id="hdel">Koppla från</button></div>`
       : `<button class="btn" id="hnew">Skapa nyckel</button>`}
-    <details class="howto" ${newToken ? "open" : ""}><summary>Så bygger du genvägen</summary><ol>
-      <li>Öppna <b>Genvägar</b> → <b>+</b>. Döp den till <i>Vikt</i>.</li>
-      <li>Lägg till <b>Hitta hälsoexempel</b>: typ <i>Vikt</i>, sortera på <i>Startdatum</i>, <i>Senaste först</i>, begränsa till <i>1</i>.</li>
-      <li>Lägg till <b>Hitta hälsoexempel</b> igen: typ <i>Steg</i>, startdatum <i>är idag</i>, gruppera efter <i>Dag</i>. Lägg efter den till <b>Beräkna statistik</b> → <i>Summa</i>.</li>
-      <li>Lägg till <b>Hämta innehåll i URL</b>: klistra in adressen ovan. Metod <i>POST</i>. Under Rubriker: <i>Authorization</i> = <i>Bearer </i> + nyckeln (med mellanslag efter Bearer). Brödtext <i>JSON</i>: fältet <i>weight</i> = Hälsoexempel (steg 2), fältet <i>steps</i> = Statistik (steg 3).</li>
-      <li>Lägg till <b>Hämta ordboksvärde</b> <i>kcal</i> → <b>Om</b> kcal är större än 0 → <b>Logga hälsoexempel</b>: <i>Energi i kosten</i>, värde = ordboksvärdet, enhet kcal.</li>
-      <li>Lägg till <b>Hämta ordboksvärde</b> <i>reminder</i> → <b>Om</b> den <i>har något värde</i> → <b>Visa notis</b> med värdet.</li>
-      <li>Kör genvägen en gång och godkänn frågorna om Hälsa.</li>
-      <li>Fliken <b>Automation</b> → <b>+</b> → <i>Tid på dagen</i>, t.ex. 21:00 varje dag → välj genvägen <i>Vikt</i> → <i>Kör direkt</i>.</li>
-    </ol><p class="small muted">Genvägen loggar dagens kalorier i Hälsa en gång per körning – kör den därför bara en gång per dag. Mat med poäng per portion (egen mat utan näringsvärde) räknas inte med i kalorierna.</p></details>`);
+    ${easy}
+    <details class="howto" ${newToken && !link ? "open" : ""}><summary>${link ? "Bygga genvägen själv" : "Så bygger du genvägen (5 steg)"}</summary><ol>
+      <li>Öppna <b>Genvägar</b> → <b>+</b>, döp den till <i>Vikt</i>. Lägg till <b>Text</b> och klistra in nyckeln.</li>
+      <li><b>Hitta hälsoexempel</b>: typ <i>Vikt</i>, sortera <i>Startdatum</i> <i>Senaste först</i>, begränsa till <i>1</i>.</li>
+      <li><b>Hitta hälsoexempel</b>: typ <i>Steg</i>, <i>Startdatum är idag</i> (inget mer behövs – Vikt summerar).</li>
+      <li><b>Hämta innehåll i URL</b>: adress <code>${esc(url)}</code>, metod <i>POST</i>. Rubrik <i>Authorization</i> = variabeln <i>Text</i>. Brödtext <i>JSON</i> med två <i>Text</i>-fält: <i>weight</i> = Hälsoexempel (vikt), <i>steps</i> = Hälsoexempel (steg).</li>
+      <li><b>Hämta ordboksvärde</b> <i>text</i> → <b>Visa notis</b>.</li>${auto}
+    </ol>
+    <p class="small muted"><b>Dela med familjen:</b> tryck ⓘ i genvägen → <i>Importfrågor</i> → lägg till en fråga för Text-fältet (“Klistra in din nyckel från Vikt”) och ta bort din nyckel ur fältet. Sedan <i>Dela</i> → <i>Kopiera iCloud-länk</i>. Med länken inlagd i Vikt får alla en knapp här.</p>
+    <p class="small muted">Hälsa är låst när telefonen är låst – körs automationen då hämtas inget den gången.</p></details>`);
   panel.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = async () => {
     try { await navigator.clipboard.writeText($("#" + b.dataset.copy).textContent); toast("Kopierat"); }
     catch { const r = document.createRange(); r.selectNodeContents($("#" + b.dataset.copy)); getSelection().removeAllRanges(); getSelection().addRange(r); toast("Markerat – kopiera med Kopiera"); }

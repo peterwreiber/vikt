@@ -18,7 +18,11 @@ const addDays = (d, n) => { const x = new Date(d + "T12:00:00Z"); x.setUTCDate(x
 // Dagens datum i Sverige (containern kör UTC)
 const todaySE = (now = new Date()) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Stockholm" }).format(now);
 // Genvägar skickar ibland tal som text, med komma, enhet eller flera värden ("82,4 kg") – ta första talet
-const loose = (v) => { if (typeof v === "number") return v; const m = String(v ?? "").match(/-?\d+(?:[.,]\d+)?/); return m ? Number(m[0].replace(",", ".")) : null; };
+const loose = (v) => { if (typeof v === "number") return v; const m = String(v ?? "").replace(/(\d)[\s\u00a0\u202f](?=\d{3}(?!\d))/g, "$1").match(/-?\d+(?:[.,]\d+)?/); return m ? Number(m[0].replace(",", ".")) : null; };
+// Genvägar skickar en lista hälsoexempel som rader (eller array): första värdet resp. summan
+const parts = (v) => (Array.isArray(v) ? v : typeof v === "string" ? v.split(/\r?\n/) : [v]).filter((x) => x != null && String(x).trim() !== "");
+const firstLoose = (v) => { const p = parts(v); return p.length ? loose(p[0]) : null; };
+const sumLoose = (v) => { const n = parts(v).map(loose); return n.length && n.every((x) => x != null) ? n.reduce((a, b) => a + b, 0) : null; };
 const csvCell = (v) => { const s = v == null ? "" : String(v); return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 const csv = (rows) => "\uFEFF" + rows.map((r) => r.map(csvCell).join(";")).join("\r\n") + "\r\n";
 export const BADGES = [
@@ -157,15 +161,15 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
       const b = await body(req);
       const date = b.date && DATE.test(String(b.date).slice(0, 10)) ? String(b.date).slice(0, 10) : todaySE(now());
       const saved = {};
-      if (b.weight != null && b.weight !== "") {
-        let kg = loose(b.weight);
+      if (parts(b.weight).length) {
+        let kg = firstLoose(b.weight);
         if (kg != null && kg > 400 && kg < 400000) kg = kg / 1000; // gram → kg
         if (kg == null || kg < 20 || kg > 400) return send(res, 400, { error: "weight" });
         db.saveWeight(email, date, Math.round(kg * 10) / 10); saved.weight = Math.round(kg * 10) / 10;
         const nd = autoDaily(email); if (nd) saved.daily = nd;
       }
-      if (b.steps != null && b.steps !== "") {
-        const s = loose(b.steps); if (s == null || s < 0 || s > 200000) return send(res, 400, { error: "steps" });
+      if (parts(b.steps).length) {
+        const s = sumLoose(b.steps); if (s == null || s < 0 || s > 200000) return send(res, 400, { error: "steps" });
         db.setDaily(email, date, { steps: Math.round(s), src: "hälsa" }); saved.steps = Math.round(s);
       }
       return send(res, 200, { ok: true, saved, ...hookToday(email) });
@@ -308,7 +312,7 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
       return send(res, 200, db.setDaily(email, mm[1], upd));
     }
     if ((mm = p.match(/^\/api\/summary\/([\d-]+)$/)) && m === "GET") return DATE.test(mm[1]) ? send(res, 200, weekSummary(email, mm[1])) : send(res, 400, { error: "date" });
-    if (p === "/api/health-token" && m === "GET") return send(res, 200, { token: db.hookTokenInfo(email) });
+    if (p === "/api/health-token" && m === "GET") return send(res, 200, { token: db.hookTokenInfo(email), shortcut: process.env.HEALTH_SHORTCUT_URL || null });
     if (p === "/api/health-token" && m === "POST") return send(res, 201, { token: db.createHookToken(email) });
     if (p === "/api/health-token" && m === "DELETE") { db.deleteHookToken(email); return send(res, 200, { ok: true }); }
     if ((p === "/api/export/dagbok.csv" || p === "/api/export/dagar.csv") && m === "GET") {

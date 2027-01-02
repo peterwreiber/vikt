@@ -21,7 +21,7 @@ async function start(nowIso = "2027-01-01T19:30:00Z") {
 
 test("health token: create, use from Shortcuts without Access, rotate, delete", async () => {
   const { server, call } = await start();
-  assert.deepEqual((await call("/api/health-token")).json, { token: null });
+  assert.deepEqual((await call("/api/health-token")).json, { token: null, shortcut: null });
   const t = (await call("/api/health-token", { method: "POST" })).json.token;
   assert.match(t, /^vk_[A-Za-z0-9_-]{32}$/);
   const H = { authorization: "Bearer " + t };
@@ -30,7 +30,12 @@ test("health token: create, use from Shortcuts without Access, rotate, delete", 
   assert.equal((await call("/api/hook/today", { user: null, headers: { authorization: "Bearer vk_" + "x".repeat(32) } })).status, 401);
   const r = await call("/api/hook/health", { user: null, method: "POST", headers: H, body: { weight: "82,4 kg", steps: "6 250" } });
   assert.equal(r.status, 200);
-  assert.deepEqual(r.json.saved, { weight: 82.4, steps: 6 });
+  assert.deepEqual(r.json.saved, { weight: 82.4, steps: 6250 });
+  // lista hälsoexempel från Genvägar: rader → första vikten, summa steg
+  const rl = await call("/api/hook/health", { user: null, method: "POST", headers: H, body: { weight: "82,4 kg\n83,0 kg", steps: "1 204 steg\n300 steg\n\n46 steg" } });
+  assert.deepEqual(rl.json.saved, { weight: 82.4, steps: 1550 });
+  assert.deepEqual((await call("/api/hook/health", { user: null, method: "POST", headers: { authorization: t }, body: { steps: [100, "200"] } })).json.saved, { steps: 300 });
+  assert.equal((await call("/api/hook/health", { user: null, method: "POST", headers: H, body: { steps: "12\nx" } })).status, 400);
   const r2 = await call("/api/hook/health", { user: null, method: "POST", headers: H, body: { steps: 6250.7 } });
   assert.equal(r2.json.saved.steps, 6251);
   assert.equal(r2.json.date, "2027-01-01");

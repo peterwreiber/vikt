@@ -326,3 +326,6 @@ label { display: block; font-size: .8rem; font-weight: 700; color: var(--muted);
 .plancta #plancta span:last-child { display: grid; }
 .plancta small { color: var(--muted); }
 .plancta .x { background: none; color: var(--muted); }
+
+/* 1.7.0 Apple Hälsa: enkla steg */
+.easy{padding-left:1.2em;margin:14px 0 6px}.easy li{margin:0 0 10px;line-height:1.45}.easy .btn{display:inline-flex;width:auto;margin:6px 8px 4px 0;padding:8px 14px;text-decoration:none}
