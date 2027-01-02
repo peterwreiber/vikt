@@ -1,3 +1,4 @@
+import { makeWithings } from "./withings.js";
 import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -54,7 +55,7 @@ function streaks(dates, today) {
 }
 const num = (v, min, max) => { const n = typeof v === "number" ? v : Number(v); return Number.isFinite(n) && n >= min && n <= max ? n : null; };
 
-export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = null, plateLimit = 30, now = () => new Date() }) {
+export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = null, plateLimit = 30, now = () => new Date(), withings: wconf = {}, publicUrl = null }) {
   const send = (res, code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...SEC }); res.end(JSON.stringify(obj)); };
   const body = (req, max = 10000) => new Promise((ok, bad) => { let s = ""; req.on("data", (c) => { s += c; if (s.length > max) { bad(new Error("big")); req.destroy(); } });
     req.on("end", () => { try { ok(s ? JSON.parse(s) : {}); } catch (e) { bad(e); } }); });
@@ -130,6 +131,10 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
     const d = plan(inp).daily; if (d === p.daily) return null;
     db.setDailyBudget(email, d); return d;
   }
+
+  const withings = makeWithings({ clientId: wconf.clientId, secret: wconf.secret, fetch: wconf.fetch, db, now, dateOf: todaySE, onWeights: (email) => autoDaily(email) });
+  if (withings.enabled && wconf.intervalMs) setInterval(() => withings.syncAll(), wconf.intervalMs).unref();
+  const withingsRedirect = (req) => (publicUrl || `https://${req.headers["x-forwarded-host"] || req.headers.host}`).replace(/\/$/, "") + "/api/hook/withings";
 
   function fastState(email) {
     const c = db.currentFast(email), t = now().getTime();
@@ -312,6 +317,14 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
       return send(res, 200, db.setDaily(email, mm[1], upd));
     }
     if ((mm = p.match(/^\/api\/summary\/([\d-]+)$/)) && m === "GET") return DATE.test(mm[1]) ? send(res, 200, weekSummary(email, mm[1])) : send(res, 400, { error: "date" });
+    if (p === "/api/withings" && m === "GET") return send(res, 200, withings.status(email));
+    if (p === "/api/withings/connect" && m === "POST") { if (!withings.enabled) return send(res, 404, { error: "disabled" }); return send(res, 200, { url: withings.authUrl(email, withingsRedirect(req)) }); }
+    if (p === "/api/withings/sync" && m === "POST") {
+      if (!withings.status(email).connected) return send(res, 404, { error: "not_connected" });
+      try { const r = await withings.sync(email); return send(res, 200, { saved: r.saved, daily: autoDaily(email), ...withings.status(email) }); }
+      catch (e) { return send(res, 502, { error: "withings", ...withings.status(email) }); }
+    }
+    if (p === "/api/withings" && m === "DELETE") { withings.disconnect(email); return send(res, 200, withings.status(email)); }
     if (p === "/api/health-token" && m === "GET") return send(res, 200, { token: db.hookTokenInfo(email), shortcut: process.env.HEALTH_SHORTCUT_URL || null });
     if (p === "/api/health-token" && m === "POST") return send(res, 201, { token: db.createHookToken(email) });
     if (p === "/api/health-token" && m === "DELETE") { db.deleteHookToken(email); return send(res, 200, { ok: true }); }
@@ -378,6 +391,13 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
   return http.createServer(async (req, res) => {
     const p = decodeURIComponent(new URL(req.url, "http://x").pathname);
     if (p === "/healthz") return send(res, 200, { ok: true });
+    if (p === "/api/hook/withings") { // OAuth-återanrop från Withings (ingen Access-inloggning här)
+      const q = new URL(req.url, "http://x").searchParams;
+      if (!q.get("code") || !q.get("state")) return send(res, 200, { ok: true });
+      let to = "/#withings-fel";
+      try { await withings.callback(q.get("code"), q.get("state")); to = "/#withings-ok"; } catch (e) { console.error("withings koppling", e.message); }
+      res.writeHead(302, { Location: to, "Cache-Control": "no-store", ...SEC }); return res.end();
+    }
     if (p.startsWith("/api/hook/")) {
       const t = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const hookEmail = db.emailForHookToken(t);
@@ -400,5 +420,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const auth = makeAuth({ team: process.env.CF_ACCESS_TEAM, aud: process.env.CF_ACCESS_AUD, devUser: process.env.DEV_USER });
   if (!process.env.DEV_USER && (!process.env.CF_ACCESS_TEAM || !process.env.CF_ACCESS_AUD)) throw new Error("CF_ACCESS_TEAM/CF_ACCESS_AUD saknas");
   const port = Number(process.env.PORT || 8080);
-  createApp({ db, auth, publicDir: path.resolve(new URL("../public", import.meta.url).pathname), plate: makePlateAnalyzer(process.env.GEMINI_API_KEY), plateLimit: Number(process.env.PLATE_LIMIT || 30) }).listen(port, () => console.log("vikt lyssnar på", port));
+  createApp({ db, auth, publicDir: path.resolve(new URL("../public", import.meta.url).pathname), plate: makePlateAnalyzer(process.env.GEMINI_API_KEY), plateLimit: Number(process.env.PLATE_LIMIT || 30),
+    withings: { clientId: process.env.WITHINGS_CLIENT_ID, secret: process.env.WITHINGS_CLIENT_SECRET, intervalMs: 30 * 60 * 1000 }, publicUrl: process.env.PUBLIC_URL || null }).listen(port, () => console.log("vikt lyssnar på", port));
 }

@@ -24,6 +24,7 @@ export function openDb(path, seedFoods = []) {
     CREATE TABLE IF NOT EXISTS saved_meals(id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, name TEXT, items TEXT, created INTEGER);
     CREATE INDEX IF NOT EXISTS saved_meals_e ON saved_meals(email);
     CREATE TABLE IF NOT EXISTS daily(email TEXT, date TEXT, water INTEGER DEFAULT 0, steps INTEGER, steps_src TEXT, PRIMARY KEY(email, date));
+    CREATE TABLE IF NOT EXISTS withings(email TEXT PRIMARY KEY, userid TEXT, access TEXT, refresh TEXT, expires INTEGER, connected INTEGER, last_update INTEGER, last_sync INTEGER, last_error TEXT);
     CREATE TABLE IF NOT EXISTS hook_tokens(hash TEXT PRIMARY KEY, email TEXT UNIQUE, created INTEGER, last_used INTEGER);
     CREATE TABLE IF NOT EXISTS recipes(food_id INTEGER PRIMARY KEY, email TEXT, items TEXT, portions REAL, total_g REAL);
     CREATE TABLE IF NOT EXISTS badges(email TEXT, key TEXT, earned INTEGER, PRIMARY KEY(email, key));
@@ -287,6 +288,14 @@ export function openDb(path, seedFoods = []) {
       return this.getProfile(email);
     },
     setDailyBudget(email, daily) { db.prepare("UPDATE profiles SET daily=? WHERE email=?").run(daily, email); },
+    withingsGet(email) { return db.prepare("SELECT * FROM withings WHERE email=?").get(email) || null; },
+    withingsSave(email, o) {
+      const cols = ["userid", "access", "refresh", "expires", "connected", "last_update", "last_sync", "last_error"].filter((c) => c in o);
+      db.prepare("INSERT INTO withings(email) VALUES(?) ON CONFLICT(email) DO NOTHING").run(email);
+      if (cols.length) db.prepare(`UPDATE withings SET ${cols.map((c) => c + "=?").join(",")} WHERE email=?`).run(...cols.map((c) => o[c] ?? null), email);
+    },
+    withingsDelete(email) { return db.prepare("DELETE FROM withings WHERE email=?").run(email).changes > 0; },
+    withingsEmails() { return db.prepare("SELECT email FROM withings WHERE refresh IS NOT NULL").all().map((r) => r.email); },
     weights(email) { return db.prepare("SELECT date, kg FROM weights WHERE email=? ORDER BY date").all(email).map((r) => ({ date: r.date, kg: r.kg })); },
     saveWeight(email, date, kg) { db.prepare("INSERT INTO weights(email,date,kg) VALUES(?,?,?) ON CONFLICT(email,date) DO UPDATE SET kg=excluded.kg").run(email, date, kg); },
     deleteWeight(email, date) { return db.prepare("DELETE FROM weights WHERE email=? AND date=?").run(email, date).changes > 0; },

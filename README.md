@@ -50,6 +50,8 @@ Datamappen måste vara skrivbar för uid 1000.
 | `CF_ACCESS_AUD` | AUD-taggen för Access-applikationen |
 | `GEMINI_API_KEY` | Valfri. Slår på "Fota tallriken" (gratisnivån räcker för en familj) |
 | `PLATE_LIMIT` | Max antal foton per person och dygn (30) |
+| `WITHINGS_CLIENT_ID`, `WITHINGS_CLIENT_SECRET` | Valfria. Slår på "Koppla Withings" så att vägningar hämtas direkt från vågen (var 30:e minut). Registrera en app på developer.withings.com med callback-URL `<PUBLIC_URL>/api/hook/withings` |
+| `PUBLIC_URL` | Appens publika adress, används för Withings callback-URL (annars Host-headern) |
 | `HEALTH_SHORTCUT_URL` | Valfri. iCloud-länk till en delad genväg för Apple Hälsa (med importfråga för nyckeln) – då visas en knapp i stället för byggguiden |
 | `DEV_USER` | Endast lokal utveckling: hoppar över Access och loggar in som denna e-post |
 

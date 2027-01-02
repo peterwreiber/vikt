@@ -758,6 +758,7 @@ function renderProfil() {
     <p class="small muted">En genväg på iPhone skickar vikt och steg från Hälsa hit varje kväll och påminner dig om du inte har loggat något.</p>
     <button class="btn ghost" id="health">Koppla Apple Hälsa</button>
   </section>
+  <section class="card" id="wcard" hidden></section>
   <section class="card">
     <h2>Exportera</h2>
     <p class="small muted">Ladda ner din data som CSV (öppnas i Excel eller Numbers).</p>
@@ -776,6 +777,7 @@ function renderProfil() {
       S.day = null; S.family = null; toast("Sparat ✓"); } catch { toast("Kontrollera värdena (poäng 5–80, vatten 1–30 glas, steg 500–100 000)"); }
   };
   $("#health").onclick = () => openHealth();
+  drawWithings();
   $("#planbtn").onclick = () => openPlan(2);
   if ($("#pauto")) $("#pauto").onchange = async () => {
     try { S.me.profile = await api("profile", { method: "PUT", body: { ...S.me.profile, auto_points: $("#pauto").checked } }); S.day = null; renderProfil(); toast($("#pauto")?.checked ?? S.me.profile.auto_points ? "Automatisk omräkning på" : "Automatisk omräkning av"); }
@@ -922,6 +924,38 @@ async function openPlan(step = 1) {
   go(step);
 }
 
+/* ---- Withings-våg ---- */
+async function drawWithings(st = null) {
+  const el = $("#wcard"); if (!el) return;
+  st = st || (await api("withings").catch(() => null));
+  if (!st || !st.enabled) { el.hidden = true; return; }
+  const when = (t) => new Date(t).toLocaleString("sv-SE", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  el.hidden = false;
+  el.innerHTML = `<div class="meal-h"><div class="l"><span class="ai" style="margin-right:10px">⚖️</span><h2>Våg (Withings)</h2></div></div>
+    ${st.connected ? `<p class="small">✅ Kopplad${st.lastSync ? " · hämtat " + when(st.lastSync) : ""}</p>
+        ${st.error ? `<p class="small" style="color:var(--warn)">Senaste hämtningen misslyckades. Försök igen, eller koppla om vågen om det inte hjälper.</p>` : ""}
+        <p class="small muted">Nya vägningar hämtas automatiskt varje halvtimme. Väger du dig flera gånger samma dag sparas den senaste.</p>
+        <div class="row"><button class="btn ghost" id="wsync">Hämta nu</button><button class="btn ghost" id="wdisc">Koppla från</button></div>`
+      : `<p class="small muted">Har du en Withings-våg? Koppla ditt Withings-konto så kommer vikten in automatiskt – ett alternativ till Apple Hälsa, ingen genväg behövs. Vägningar från de senaste 30 dagarna hämtas direkt.</p>
+        <button class="btn ghost" id="wconn">Koppla Withings</button>`}`;
+  if ($("#wconn")) $("#wconn").onclick = async () => {
+    try { const r = await api("withings/connect", { method: "POST" }); location.href = r.url; } catch { toast("Kunde inte starta kopplingen"); }
+  };
+  if ($("#wsync")) $("#wsync").onclick = async () => {
+    $("#wsync").disabled = true;
+    try {
+      const r = await api("withings/sync", { method: "POST" });
+      S.weights = null; if (r.daily) { S.me.profile.daily = r.daily; S.day = null; }
+      toast(r.saved.length ? `${r.saved.length === 1 ? "1 ny vägning" : r.saved.length + " nya vägningar"} hämtade${r.daily ? " · dagspoäng " + r.daily : ""}` : "Inga nya vägningar");
+      drawWithings(r);
+    } catch { toast("Kunde inte nå Withings just nu"); drawWithings(); }
+  };
+  if ($("#wdisc")) $("#wdisc").onclick = async () => {
+    if (!confirm("Koppla från Withings? Vägningar som redan hämtats ligger kvar.")) return;
+    drawWithings(await api("withings", { method: "DELETE" }));
+  };
+}
+
 /* ---------------- start ---------------- */
 async function show(tab) {
   S.tab = tab; if (location.hash.slice(1) !== tab) history.replaceState(null, "", "#" + tab);
@@ -938,6 +972,12 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && S.
 (async () => {
   try { S.me = await api("me"); } catch { app.innerHTML = `<div class="empty"><div class="e">😕</div>Kunde inte ansluta. Försök igen om en stund.</div>`; return; }
   const h = location.hash.slice(1);
+  if (h.startsWith("withings-")) { // tillbaka från Withings
+    await show("profil");
+    toast(h === "withings-ok" ? "Withings kopplad – vägningarna hämtas" : "Kopplingen till Withings misslyckades, försök igen");
+    S.weights = null;
+    return void ("serviceWorker" in navigator && navigator.serviceWorker.register("sw.js").catch(() => {}));
+  }
   await show(["idag", "vikt", "profil"].includes(h) ? h : "idag");
   if (h === "add" && S.me.profile.name) openAdd(defaultMeal());
   if (!S.me.profile.name) openPlan(1);
