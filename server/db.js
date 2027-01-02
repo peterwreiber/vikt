@@ -60,7 +60,12 @@ export function openDb(path, seedFoods = []) {
   const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
   const getFood = (id, email) => toFood(db.prepare("SELECT * FROM foods WHERE id=? AND (owner IS NULL OR owner=?)").get(id, email));
 
+  // Skriv in WAL i huvudfilen så att en vanlig filkopia av vikt.db blir komplett
+  const checkpoint = () => { try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch {} };
+  checkpoint();
+
   return {
+    checkpoint,
     raw: db,
     getFood,
     searchFoods(q, email, limit = 40) {

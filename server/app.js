@@ -419,6 +419,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const db = openDb(path.join(dataDir, "vikt.db"), JSON.parse(fs.readFileSync(foodsFile, "utf8")));
   const auth = makeAuth({ team: process.env.CF_ACCESS_TEAM, aud: process.env.CF_ACCESS_AUD, devUser: process.env.DEV_USER });
   if (!process.env.DEV_USER && (!process.env.CF_ACCESS_TEAM || !process.env.CF_ACCESS_AUD)) throw new Error("CF_ACCESS_TEAM/CF_ACCESS_AUD saknas");
+  setInterval(() => db.checkpoint(), 60 * 60 * 1000).unref();
   const port = Number(process.env.PORT || 8080);
   createApp({ db, auth, publicDir: path.resolve(new URL("../public", import.meta.url).pathname), plate: makePlateAnalyzer(process.env.GEMINI_API_KEY), plateLimit: Number(process.env.PLATE_LIMIT || 30),
     withings: { clientId: process.env.WITHINGS_CLIENT_ID, secret: process.env.WITHINGS_CLIENT_SECRET, intervalMs: 30 * 60 * 1000 }, publicUrl: process.env.PUBLIC_URL || null }).listen(port, () => console.log("vikt lyssnar på", port));

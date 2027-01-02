@@ -1,5 +1,5 @@
 // Nät först; statiska filer sparas som reserv när nätet inte svarar. API cachas aldrig.
-const C = "vikt-v11";
+const C = "vikt-v12";
 self.addEventListener("install", (e) => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", (e) => {

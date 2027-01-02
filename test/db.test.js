@@ -51,3 +51,16 @@ test("exact word ranks before compound, alias knäckebröd", () => {
   assert.equal(db.searchFoods("ägg", "a@x.se")[0].name, "Ägg kokt");
   assert.equal(db.searchFoods("knäckebröd", "a@x.se")[0].name, "Hårt bröd fullkorn råg");
 });
+
+test("checkpoint: data lands in the main file so a plain copy is complete", async () => {
+  const fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path");
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vikt-")), file = path.join(dir, "v.db");
+  const db = openDb(file, [{ id: 1, name: "Äpple", group: "Frukt", kcal: 52 }]);
+  db.saveWeight("a@x.se", "2027-01-01", 80);
+  db.checkpoint();
+  fs.copyFileSync(file, path.join(dir, "kopia.db"));
+  const c = new DatabaseSync(path.join(dir, "kopia.db"), { readOnly: true });
+  assert.equal(c.prepare("SELECT kg FROM weights").get().kg, 80);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
