@@ -1,4 +1,5 @@
 // Vikt – klient. Ingen byggsteg, bara moduler.
+import { trend, rate, forecast } from "./trend.js";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n, d = 1) => Number(n).toLocaleString("sv-SE", { maximumFractionDigits: d, minimumFractionDigits: 0 });
@@ -645,25 +646,39 @@ function reviewPlate(r, img, meal) {
 }
 
 /* ---------------- VIKT ---------------- */
-function chart(ws, goal) {
-  if (ws.length < 2) return `<div class="empty"><div class="e">📈</div>Grafen visas när du har loggat minst två vägningar.</div>`;
+const RANGES = [["30", "1 mån"], ["90", "3 mån"], ["182", "6 mån"], ["all", "Allt"]];
+const wRange = () => { try { return localStorage.getItem("vikt-wrange") || "90"; } catch { return "90"; } };
+const DAYMS = 86400000, dms = (d) => new Date(d + "T12:00:00").getTime();
+function chart(tr, goal, fc, range) {
+  if (tr.length < 2) return `<div class="empty"><div class="e">📈</div>Grafen visas när du har loggat minst två vägningar.</div>`;
+  const endT = dms(tr[tr.length - 1].date);
+  let vis = range === "all" ? tr : tr.filter((w) => endT - dms(w.date) <= Number(range) * DAYMS);
+  if (vis.length < 2) vis = tr.slice(-2);
   const W = 520, H = 250, P = { l: 58, r: 14, t: 14, b: 34 };
-  const xs = ws.map((w) => new Date(w.date + "T12:00:00").getTime()), ys = ws.map((w) => w.kg);
-  let lo = Math.min(...ys, goal ?? Infinity), hi = Math.max(...ys, goal ?? -Infinity); const pad = Math.max(0.5, (hi - lo) * 0.15); lo -= pad; hi += pad;
-  const x0 = xs[0], x1 = xs[xs.length - 1] || x0 + 1;
+  const x0 = dms(vis[0].date); let x1 = endT;
+  const span = Math.max(1, (x1 - x0) / DAYMS);
+  const showFc = fc && !fc.reached && fc.days <= Math.max(30, span);
+  if (showFc) x1 = dms(fc.date);
+  const vals = vis.flatMap((w) => [w.kg, w.trend]);
+  const useGoal = goal != null && (showFc || Math.abs(goal - vis[vis.length - 1].trend) <= (Math.max(...vals) - Math.min(...vals)) * 1.5 + 2);
+  let lo = Math.min(...vals, useGoal ? goal : Infinity), hi = Math.max(...vals, useGoal ? goal : -Infinity); const pad = Math.max(0.5, (hi - lo) * 0.12); lo -= pad; hi += pad;
   const X = (t) => P.l + ((t - x0) / (x1 - x0 || 1)) * (W - P.l - P.r), Y = (v) => P.t + (1 - (v - lo) / (hi - lo)) * (H - P.t - P.b);
-  const pts = ws.map((w, i) => [X(xs[i]), Y(w.kg)]);
-  const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join("");
+  const path = (k) => vis.map((w, i) => (i ? "L" : "M") + X(dms(w.date)).toFixed(1) + "," + Y(w[k]).toFixed(1)).join("");
+  const tl = path("trend"), lastX = X(endT), lastY = Y(vis[vis.length - 1].trend);
   const ticks = [lo + pad, (lo + hi) / 2, hi - pad];
-  const lbl = (t) => new Date(t).toLocaleDateString("sv-SE", { day: "numeric", month: "short" });
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Viktkurva">
-    <defs><linearGradient id="wgrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--acc)" stop-opacity=".28"/><stop offset="1" stop-color="var(--acc)" stop-opacity="0"/></linearGradient></defs>
+  const lbl = (t) => new Date(t).toLocaleDateString("sv-SE", { day: "numeric", month: "short", ...(x1 - x0 > 300 * DAYMS ? { year: "2-digit" } : {}) });
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Viktkurva med trendlinje">
+    <defs><linearGradient id="wgrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--acc)" stop-opacity=".24"/><stop offset="1" stop-color="var(--acc)" stop-opacity="0"/></linearGradient></defs>
     ${ticks.map((t) => `<line class="grid" x1="${P.l}" x2="${W - P.r}" y1="${Y(t)}" y2="${Y(t)}"/><text x="${P.l - 8}" y="${Y(t) + 4}" text-anchor="end">${fmt(t)}</text>`).join("")}
-    ${goal ? `<line class="goal" x1="${P.l}" x2="${W - P.r}" y1="${Y(goal)}" y2="${Y(goal)}"/>` : ""}
-    <path class="area" d="${line}L${pts[pts.length - 1][0]},${H - P.b}L${pts[0][0]},${H - P.b}Z"/>
-    <path class="ln" d="${line}" vector-effect="non-scaling-stroke"/>
-    ${ws.length <= 40 ? pts.map((p) => `<circle class="dot" cx="${p[0]}" cy="${p[1]}" r="3.5" vector-effect="non-scaling-stroke"/>`).join("") : ""}
-    <text x="${P.l}" y="${H - 8}">${lbl(x0)}</text><text x="${W - P.r}" y="${H - 8}" text-anchor="end">${lbl(x1)}</text></svg>`;
+    ${useGoal ? `<line class="goal" x1="${P.l}" x2="${W - P.r}" y1="${Y(goal)}" y2="${Y(goal)}"/>` : ""}
+    <path class="area" d="${tl}L${lastX},${H - P.b}L${X(x0)},${H - P.b}Z"/>
+    <path class="raw" d="${path("kg")}" vector-effect="non-scaling-stroke"/>
+    ${vis.length <= 120 ? vis.map((w) => `<circle class="rdot" cx="${X(dms(w.date)).toFixed(1)}" cy="${Y(w.kg).toFixed(1)}" r="2.6"/>`).join("") : ""}
+    <path class="ln" d="${tl}" vector-effect="non-scaling-stroke"/>
+    ${showFc ? `<path class="fc" d="M${lastX.toFixed(1)},${lastY.toFixed(1)}L${X(x1).toFixed(1)},${Y(goal).toFixed(1)}"/><circle class="fcdot" cx="${X(x1).toFixed(1)}" cy="${Y(goal).toFixed(1)}" r="5"/>` : ""}
+    <circle class="dot" cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="5"/>
+    <text x="${P.l}" y="${H - 8}">${lbl(x0)}</text><text x="${W - P.r}" y="${H - 8}" text-anchor="end">${lbl(x1)}</text></svg>
+    <p class="small muted legend"><i class="k-t"></i>Trend (utjämnad) <i class="k-r"></i>Vägning${showFc ? " <i class=\"k-f\"></i>Prognos" : ""}</p>`;
 }
 
 async function renderVikt() {
@@ -672,6 +687,9 @@ async function renderVikt() {
   const lost = last && start ? start - last.kg : null, toGoal = last && goal ? last.kg - goal : null;
   const prog = start && goal && last && start !== goal ? Math.max(0, Math.min(100, ((start - last.kg) / (start - goal)) * 100)) : null;
   const todays = ws.find((w) => w.date === today());
+  const tr = trend(ws), rt = rate(tr), fc = forecast(tr, goal, rt), now = tr[tr.length - 1], range = wRange();
+  const sgn = (v) => (v > 0 ? "+" : v < 0 ? "−" : "±") + fmt(Math.abs(v));
+  const when = fc?.date ? new Date(fc.date + "T12:00:00").toLocaleDateString("sv-SE", fc.days < 75 ? { day: "numeric", month: "short" } : { month: "long", year: "numeric" }) : null;
   app.innerHTML = `
   <div class="top"><div><div class="hello">Din resa</div><h1>Vikt</h1></div></div>
   <section class="card">
@@ -690,7 +708,12 @@ async function renderVikt() {
     </div>
     <button class="btn" id="wsave" style="margin-top:14px">Spara</button>
   </section>
-  <section class="card"><h2 style="margin-bottom:10px">Utveckling</h2>${chart(ws, goal)}</section>
+  <section class="card"><div class="chead"><h2>Utveckling</h2>${tr.length >= 2 ? `<div class="chips seg" id="wrange">${RANGES.map(([k, l]) => `<button class="chip ${k === range ? "on" : ""}" data-r="${k}">${l}</button>`).join("")}</div>` : ""}</div>
+    ${chart(tr, goal, fc, range)}
+    ${tr.length >= 2 ? `<div class="kpis trendk"><div><span>Trend</span><b>${fmt(now.trend)} kg</b></div>
+      <div><span>Takt/vecka</span><b>${rt != null ? sgn(rt) + " kg" : "–"}</b></div>
+      <div><span>Målet nås</span><b>${!goal ? "–" : fc?.reached || (toGoal != null && toGoal <= 0) ? "Nu 🎉" : when ? "ca " + esc(when) : "–"}</b></div></div>
+      <p class="small muted" style="margin:4px 0 0">${rt == null ? "Takt och prognos visas när du har vägt dig under minst en vecka." : goal && !fc && toGoal > 0 ? "Med nuvarande takt närmar du dig inte målet – trenden står still eller går uppåt." : "Trenden dämpar vardagliga svängningar (vätska, salt, mage). Takten räknas på de senaste fyra veckorna."}</p>` : ""}</section>
   ${ws.length ? `<section class="card"><h2>Vägningar</h2><ul class="items wlist">${ws.slice().reverse().slice(0, 30).map((w, i, a) => {
     const prev = a[i + 1], diff = prev ? w.kg - prev.kg : null;
     return `<li><div class="nm"><div>${fmt(w.kg)} kg</div><small>${esc(new Date(w.date + "T12:00:00").toLocaleDateString("sv-SE", { weekday: "short", day: "numeric", month: "short", year: "numeric" }))}</small></div>
@@ -703,6 +726,7 @@ async function renderVikt() {
     if (r.daily) { S.me.profile.daily = r.daily; S.day = null; }
     S.weights = await api("weights"); renderVikt(); toast(r.daily ? `Vägning sparad · dina dagspoäng är nu ${r.daily}` : "Vägning sparad");
   };
+  app.querySelectorAll("#wrange .chip").forEach((b) => (b.onclick = () => { try { localStorage.setItem("vikt-wrange", b.dataset.r); } catch {} renderVikt(); }));
   app.querySelectorAll("[data-wdel]").forEach((b) => (b.onclick = async () => { await api("weights/" + b.dataset.wdel, { method: "DELETE" }); S.weights = await api("weights"); renderVikt(); }));
 }
 

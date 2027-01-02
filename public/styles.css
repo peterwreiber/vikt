@@ -329,3 +329,15 @@ label { display: block; font-size: .8rem; font-weight: 700; color: var(--muted);
 
 /* 1.7.0 Apple Hälsa: enkla steg */
 .easy{padding-left:1.2em;margin:14px 0 6px}.easy li{margin:0 0 10px;line-height:1.45}.easy .btn{display:inline-flex;width:auto;margin:6px 8px 4px 0;padding:8px 14px;text-decoration:none}
+
+/* 1.8.0 trendlinje och prognos */
+.chead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px}.chead h2{margin:0}
+.chips.seg{margin:0;gap:4px}.chips.seg .chip{padding:4px 10px;font-size:.78rem}
+.chart .raw{stroke:var(--muted);stroke-width:1;fill:none;opacity:.35}
+.chart .rdot{fill:var(--muted);opacity:.45}
+.chart .fc{stroke:var(--acc);stroke-width:2.5;stroke-dasharray:6 7;fill:none;opacity:.8}
+.chart .fcdot{fill:var(--card);stroke:var(--week);stroke-width:2.5}
+.kpis.trendk{margin-top:12px}.legend+.kpis.trendk{margin-top:10px}
+.legend{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0 0}.legend i{display:inline-block;width:16px;height:0;border-top:3px solid var(--acc);margin-left:6px}.legend i:first-child{margin-left:0}
+.legend .k-r{border-top:2px solid var(--muted);opacity:.5}.legend .k-f{border-top:3px dashed var(--acc)}
+.kpis.trendk b{white-space:nowrap}

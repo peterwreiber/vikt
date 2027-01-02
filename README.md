@@ -11,7 +11,7 @@ En enkel poäng- och viktdagbok för hela familjen, som du kör själv – utan 
 - **Fota tallriken** (valfritt): Google Gemini gissar vad som ligger på tallriken, matchas mot Livsmedelsverket och visas i en rättningslista innan något sparas.
 - **Samma som igår**: tom måltid får en knapp som kopierar gårdagens.
 - **Sparade måltider**: spara t.ex. "Vanlig frukost" och lägg in den med ett tryck.
-- **Vikt** med graf, start- och målvikt.
+- **Vikt** med graf, utjämnad trendlinje (glidande medel à la The Hacker's Diet), takt per vecka och prognos för när målvikten nås.
 - **Vatten och steg** per dag med egna mål.
 - **Veckosammanfattning**: poäng, veckopott, vikt, steg och vatten – bläddra bakåt vecka för vecka.
 - **Ändra en post** (mängd eller måltid) direkt från dagen.
