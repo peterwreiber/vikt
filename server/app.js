@@ -384,7 +384,7 @@ export function createApp({ db, auth, publicDir, offFetch = fetchOff, plate = nu
     const rel = p === "/" ? "/index.html" : p;
     const full = path.normalize(path.join(publicDir, rel));
     if (!full.startsWith(publicDir) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) { res.writeHead(404, SEC); return res.end("Hittades inte"); }
-    res.writeHead(200, { "Content-Type": TYPES[path.extname(full)] || "application/octet-stream", "Cache-Control": rel === "/sw.js" || rel === "/index.html" ? "no-cache" : "public, max-age=300", ...SEC });
+    res.writeHead(200, { "Content-Type": TYPES[path.extname(full)] || "application/octet-stream", "Cache-Control": /\.(html|js|css|webmanifest)$/.test(rel) ? "no-cache" : "public, max-age=300", ...SEC });
     fs.createReadStream(full).pipe(res);
   }
 
